@@ -12,10 +12,15 @@ namespace DnsUpdater.Services.DnsProviders
 		{
 			var dataResult = await RequestApi(settings, "api/dns/getData", $@"{{""fqdn"":""{domain}""}}", cancellationToken);
 
-			var records = dataResult["records"]!;
+			if (dataResult is not JsonObject dataObject || dataObject["records"] is not JsonObject records)
+			{
+				return Result.CreateErrorResult($"API returned no DNS records for {domain}: {dataResult.ToJsonString()}");
+			}
 
-			var ips = ((JsonArray)records["A"]!)
-				.Select(x => IPAddress.Parse(x!["address"]!.GetValue<string>()))
+			var ips = (records["A"] as JsonArray ?? [])
+				.Select(x => (x as JsonObject)?["address"]?.GetValue<string>())
+				.Where(x => string.IsNullOrWhiteSpace(x) == false)
+				.Select(x => IPAddress.Parse(x!))
 				.ToList();
 
 			if (ips.Contains(ipAddress))
@@ -39,7 +44,11 @@ namespace DnsUpdater.Services.DnsProviders
 				["value"] = ipAddress.ToString()
 			});
 
-			var data = $@"{{""fqdn"":""{domain}"",""records"":{records}}}";
+			var data = new JsonObject
+			{
+				["fqdn"] = domain,
+				["records"] = records.DeepClone()
+			}.ToJsonString();
 
 			var result = await RequestApi(settings, "api/dns/changeRecords", data, cancellationToken);
 
@@ -82,22 +91,43 @@ namespace DnsUpdater.Services.DnsProviders
 			//              "MX":[{"ttl":300,"exchange":"mx1.beget.com.","preference":10},{"ttl":300,"exchange":"mx2.beget.com.","preference":20}],
 			//              "TXT":[{"ttl":300,"txtdata":"v=spf1 include:beget.com ~all"}],"DNS":[],"DNS_IP":[]},"set_type":1}}}
 
-			var node = JsonNode.Parse(content)!;
+			// example result on error
+			// {"status":"error","error_code":"3","error_text":"..."}
 
-			var responseStatus = node["status"]!.GetValue<string>();
-			var answerStatus = node["answer"]!["status"]!.GetValue<string>();
+			var node = JsonNode.Parse(content);
+
+			if (node is not JsonObject nodeObject)
+			{
+				throw new InvalidOperationException(
+					$"Failed to request API method {method}, unexpected response\n{content}");
+			}
+
+			var responseStatus = ReadString(nodeObject["status"]);
+			var answer = nodeObject["answer"] as JsonObject;
+			var answerStatus = ReadString(answer?["status"]);
 
 			if (responseStatus == "success" && answerStatus == "success")
 			{
-				var result = node["answer"]!["result"]!;
-
-				return result;
+				return answer!["result"]
+					?? throw new InvalidOperationException(
+						$"Failed to request API method {method}, answer has no result\n{content}");
 			}
 
-			// todo: return Result instead of exception
+			var errorCode = ReadString(nodeObject["error_code"]) ?? ReadString(answer?["error_code"]);
+			var errorText = ReadString(nodeObject["error_text"]) ?? ReadString(answer?["error_text"]);
+
 			throw new InvalidOperationException(
-				$"Failed to request API method {method}, response status: {responseStatus}, answer status: {answerStatus}\n"
-				+ content);
+				$"Failed to request API method {method}, response status: {responseStatus ?? "unknown"}, answer status: {answerStatus ?? "unknown"}"
+				+ (errorCode != null ? $", error code: {errorCode}" : string.Empty)
+				+ (errorText != null ? $", error: {errorText}" : string.Empty)
+				+ $"\n{content}");
+		}
+
+		private static string? ReadString(JsonNode? node)
+		{
+			if (node is not JsonValue value) return null;
+
+			return value.TryGetValue<string>(out var text) ? text : value.ToJsonString();
 		}
 	}
 }
