@@ -22,11 +22,8 @@ namespace DnsUpdater.Services.DnsProviders
 				{
 					logger.LogInformation("Record A from API {recordValue} already contains current address {ipAddress}", recordA.Value, ipAddress);
 			
-					return new Result
-					{
-						Success = false,
-						Error = $"Record A from API {recordA.Value} already contains current address {ipAddress} - DNS propagation in progress."
-					};
+					return Result.CreateUpToDateResult(
+						$"Record A from API {recordA.Value} already contains current address {ipAddress} - DNS propagation in progress.");
 				}
 				
 				logger.LogDebug("Removing A record {recordValue} with ID {recordId} from DNS", recordA.Value, recordA.Id);

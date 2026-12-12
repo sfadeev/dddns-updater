@@ -29,18 +29,17 @@ namespace DnsUpdater.Services.DnsProviders
 
 				logger.LogInformation("Record A from API {ips} already contains current address {ipAddress}", ipsString, ipAddress);
 			
-				return new Result
-				{
-					Success = false,
-					Error = $"Record A from API {ipsString} already contains current address {ipAddress} - DNS propagation in progress."
-				};
+				return Result.CreateUpToDateResult(
+					$"Record A from API {ipsString} already contains current address {ipAddress} - DNS propagation in progress.");
 			}
 
 			var priority = settings.ConfigurationSection?.GetValue<int?>("priority") ?? 10;
+			var ttl = settings.ConfigurationSection?.GetValue<int?>("ttl") ?? 300;
 		
 			records["A"] = new JsonArray(new JsonObject
 			{
 				["priority"] = priority,
+				["ttl"] = ttl,
 				["value"] = ipAddress.ToString()
 			});
 
@@ -54,7 +53,7 @@ namespace DnsUpdater.Services.DnsProviders
 
 			return new Result
 			{
-				Success = result.GetValue<bool>()
+				Status = result.GetValue<bool>() ? ResultStatus.Success : ResultStatus.Failure
 			};
 		}
 	

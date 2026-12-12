@@ -1,8 +1,10 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using System.Web;
+using DnsUpdater.Models;
 using DnsUpdater.Services.DnsProviders;
 using DnsUpdater.Services.Jobs;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DnsUpdater.Tests.Services.DnsProviders
@@ -81,8 +83,29 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				Assert.That((records["A"] as JsonArray)?.Count, Is.EqualTo(1));
 				Assert.That(records["A"]![0]!["value"]!.GetValue<string>(), Is.EqualTo("10.0.0.5"));
 				Assert.That(records["A"]![0]!["priority"]!.GetValue<int>(), Is.EqualTo(10));
+				Assert.That(records["A"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(300));
 				Assert.That(records["MX"]![0]!["exchange"]!.GetValue<string>(), Is.EqualTo("mx1.beget.com."));
 			});
+		}
+
+		[Test]
+		public async Task UpdateAsync_WithConfiguredTtl_ShouldUseIt()
+		{
+			// arrange
+			var handler = new StubHttpMessageHandler(GetDataSuccess, ChangeRecordsSuccess);
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings(ttl: 120);
+
+			// act
+			var result = await provider.UpdateAsync(
+				settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None);
+
+			// assert
+			Assert.That(result.Success, Is.True);
+
+			var records = ReadInputData(handler.Requests[1])["records"]!;
+
+			Assert.That(records["A"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(120));
 		}
 
 		[Test]
@@ -122,6 +145,7 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				settings, "example.com", IPAddress.Parse("10.0.0.1"), CancellationToken.None);
 
 			// assert
+			Assert.That(result.Status, Is.EqualTo(ResultStatus.UpToDate));
 			Assert.That(result.Success, Is.False);
 			Assert.That(result.Error, Does.Contain("DNS propagation in progress"));
 			Assert.That(handler.Requests, Has.Count.EqualTo(1));
@@ -133,14 +157,28 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				NullLogger<BegetDnsProvider>.Instance, new StubHttpClientFactory(handler));
 		}
 
-		private static DnsProviderSettings CreateSettings()
+		private static DnsProviderSettings CreateSettings(int? ttl = null)
 		{
-			return new DnsProviderSettings
+			var settings = new DnsProviderSettings
 			{
 				Provider = "beget",
 				Username = "user",
 				Password = "password"
 			};
+
+			if (ttl != null)
+			{
+				var configuration = new ConfigurationBuilder()
+					.AddInMemoryCollection(new Dictionary<string, string?>
+					{
+						["provider:ttl"] = ttl.Value.ToString()
+					})
+					.Build();
+
+				settings.ConfigurationSection = configuration.GetSection("provider");
+			}
+
+			return settings;
 		}
 
 		private static JsonNode ReadInputData(Uri uri)

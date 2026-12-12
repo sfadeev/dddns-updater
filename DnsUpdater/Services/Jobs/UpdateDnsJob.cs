@@ -79,7 +79,7 @@ namespace DnsUpdater.Services.Jobs
 							
 						if (ips.Contains(currentIpAddress))
 						{
-							logger.LogDebug("Resolved IPs {ips} for {domain} contains current IP address.", ips, domain);
+							logger.LogInformation("Resolved IPs {ips} for {domain} contains current IP address.", ips, domain);
 						}
 						else
 						{
@@ -87,25 +87,34 @@ namespace DnsUpdater.Services.Jobs
 
 							var result = await provider.UpdateAsync(settings, domain, currentIpAddress, cancellationToken);
 								
-							if (result.Success)
+							switch (result.Status)
 							{
-								logger.LogInformation("Address for {domain} updated to {ip}", domain, currentIpAddress);
+								case ResultStatus.Success:
+									logger.LogInformation("Address for {domain} updated to {ip}", domain, currentIpAddress);
 
-								await storage.Store(domain, currentIpAddress, settings.Provider, true, null, cancellationToken);
-								
-								await healthcheckService.Success(cancellationToken);
-								
-								await messageSender.Send(Messages.SuccessUpdated(settings.Provider, domain, currentIpAddress), MessageType.Success, cancellationToken);
-							}
-							else
-							{
-								logger.LogInformation("Address for {domain} not updated — {message}", domain, result.Error);
-								
-								var message = Messages.WarningNotUpdated(settings.Provider, domain, result.Error);
+									await storage.Store(domain, currentIpAddress, settings.Provider, true, null, cancellationToken);
+									
+									await healthcheckService.Success(cancellationToken);
+									
+									await messageSender.Send(Messages.SuccessUpdated(settings.Provider, domain, currentIpAddress), MessageType.Success, cancellationToken);
+									break;
 
-								await healthcheckService.Log(message, cancellationToken);
+								case ResultStatus.UpToDate:
+									// Provider API already has the current address while the
+									// resolver still returns an older one (DNS propagation or an
+									// inconsistent authoritative server). Nothing to change.
+									logger.LogInformation("Address for {domain} is already up to date — {message}", domain, result.Error);
+									break;
 
-								await messageSender.Send(message, MessageType.Warning, cancellationToken);
+								default:
+									logger.LogInformation("Address for {domain} not updated — {message}", domain, result.Error);
+									
+									var message = Messages.WarningNotUpdated(settings.Provider, domain, result.Error);
+
+									await healthcheckService.Log(message, cancellationToken);
+
+									await messageSender.Send(message, MessageType.Warning, cancellationToken);
+									break;
 							}
 						}
 					}

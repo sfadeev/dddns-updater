@@ -134,6 +134,7 @@ Example configuration
 |----------|--------------------|-----------------------------------------------|
 | `Username` | :white_check_mark: | Beget username                                |
 | `Password` | :white_check_mark: | Beget password                                |
+| `ttl`      |                    | TTL for `A` records in seconds (default `300`) |
 
 Links
 
