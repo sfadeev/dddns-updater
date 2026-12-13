@@ -2,7 +2,7 @@ using System.Net;
 
 namespace DnsUpdater.Services
 {
-	internal static class DnsAddressConsensus
+	public static class DnsAddressConsensus
 	{
 		/// <summary>
 		/// Returns addresses only when every successful resolver returned the same

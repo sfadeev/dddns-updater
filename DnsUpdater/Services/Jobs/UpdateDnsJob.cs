@@ -18,7 +18,7 @@ namespace DnsUpdater.Services.Jobs
 	
 		public string[]? Domains { get; init; }
 
-		public IConfigurationSection? ConfigurationSection { get; internal set; }
+		public IConfigurationSection? ConfigurationSection { get; set; }
 	}
 
 	[DisallowConcurrentExecution]
