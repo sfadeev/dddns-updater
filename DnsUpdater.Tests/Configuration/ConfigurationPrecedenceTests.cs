@@ -1,0 +1,191 @@
+using DnsUpdater.Configuration;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+
+namespace DnsUpdater.Tests.Configuration
+{
+	public class ConfigurationPrecedenceTests
+	{
+		private const string EnvironmentPrefix = "DDDNS_PRECEDENCE_TEST_";
+		private const string ValueEnvironmentVariable = EnvironmentPrefix + "Value";
+		private const string ReconnectEnvironmentVariable = EnvironmentPrefix + "RouterWatchdog__ReconnectEnabled";
+		private const string QuartzEnvironmentVariable = "Quartz__UpdateDns";
+		private const string SerilogEnvironmentVariable = "Serilog__MinimumLevel__Default";
+
+		private string _directory = null!;
+
+		[SetUp]
+		public void SetUp()
+		{
+			_directory = Path.Combine(Path.GetTempPath(), "dddns-precedence-tests", Guid.NewGuid().ToString("N"));
+
+			Directory.CreateDirectory(Path.Combine(_directory, "data"));
+		}
+
+		[TearDown]
+		public void TearDown()
+		{
+			Environment.SetEnvironmentVariable(ValueEnvironmentVariable, null);
+			Environment.SetEnvironmentVariable(ReconnectEnvironmentVariable, null);
+			Environment.SetEnvironmentVariable(QuartzEnvironmentVariable, null);
+			Environment.SetEnvironmentVariable(SerilogEnvironmentVariable, null);
+
+			if (Directory.Exists(_directory))
+			{
+				Directory.Delete(_directory, true);
+			}
+		}
+
+		private void WriteSettings(string appSettings, string appSettingsEnvironment, string? dataSettings = null)
+		{
+			File.WriteAllText(Path.Combine(_directory, "appsettings.json"), appSettings);
+			File.WriteAllText(Path.Combine(_directory, "appsettings.Test.json"), appSettingsEnvironment);
+
+			if (dataSettings != null)
+			{
+				File.WriteAllText(Path.Combine(_directory, "data", "settings.json"), dataSettings);
+			}
+			else
+			{
+				File.Delete(Path.Combine(_directory, "data", "settings.json"));
+			}
+		}
+
+		private IConfiguration Build(string[]? args = null)
+		{
+			var builder = new ConfigurationBuilder()
+				.SetBasePath(_directory)
+				.AddJsonFile("appsettings.json")
+				.AddJsonFile("appsettings.Test.json")
+				.AddEnvironmentVariables(EnvironmentPrefix)
+				.AddCommandLine(args ?? []);
+
+			using var fileProvider = new PhysicalFileProvider(_directory);
+
+			ConfigurationSetup.AddDataSettingsFile(builder, fileProvider, "./data/settings.json");
+
+			return builder.Build();
+		}
+
+		[Test]
+		public void CommandLine_OverridesEnvironmentDataAndAppSettings()
+		{
+			WriteSettings("""{"Value":"appsettings"}""", """{"Value":"appsettings-test"}""",
+				"""{"Value":"data"}""");
+			Environment.SetEnvironmentVariable(ValueEnvironmentVariable, "environment");
+
+			var configuration = Build(["--Value", "command-line"]);
+
+			Assert.That(configuration["Value"], Is.EqualTo("command-line"));
+		}
+
+		[Test]
+		public void Environment_OverridesDataAndAppSettings()
+		{
+			WriteSettings("""{"Value":"appsettings"}""", """{"Value":"appsettings-test"}""",
+				"""{"Value":"data"}""");
+			Environment.SetEnvironmentVariable(ValueEnvironmentVariable, "environment");
+
+			var configuration = Build();
+
+			Assert.That(configuration["Value"], Is.EqualTo("environment"));
+		}
+
+		[Test]
+		public void DataSettings_OverridesAppSettingsFiles()
+		{
+			WriteSettings("""{"Value":"appsettings"}""", """{"Value":"appsettings-test"}""",
+				"""{"Value":"data"}""");
+
+			var configuration = Build();
+
+			Assert.That(configuration["Value"], Is.EqualTo("data"));
+		}
+
+		[Test]
+		public void AppSettingsEnvironment_OverridesAppSettings()
+		{
+			WriteSettings("""{"Value":"appsettings"}""", """{"Value":"appsettings-test"}""");
+
+			var configuration = Build();
+
+			Assert.That(configuration["Value"], Is.EqualTo("appsettings-test"));
+		}
+
+		[Test]
+		public void MissingDataSettingsFile_IsOptional()
+		{
+			WriteSettings("""{"Value":"appsettings"}""", """{"Value":"appsettings-test"}""");
+
+			var configuration = Build();
+
+			Assert.That(configuration["Value"], Is.EqualTo("appsettings-test"));
+		}
+
+		[Test]
+		public void Environment_OverridesDataSettingsForRouterWatchdog()
+		{
+			WriteSettings("""{}""", """{}""",
+				"""{"RouterWatchdog":{"ReconnectEnabled":true}}""");
+			Environment.SetEnvironmentVariable(ReconnectEnvironmentVariable, "false");
+
+			var configuration = Build();
+
+			Assert.That(configuration["RouterWatchdog:ReconnectEnabled"], Is.EqualTo("false"));
+		}
+
+		private WebApplicationBuilder CreateRealBuilder(string[]? args = null)
+		{
+			var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+			{
+				Args = args ?? [],
+				ContentRootPath = _directory,
+				EnvironmentName = "Test"
+			});
+
+			ConfigurationSetup.AddDataSettingsFile(builder.Configuration,
+				builder.Environment.ContentRootFileProvider, "./data/settings.json");
+
+			return builder;
+		}
+
+		[Test]
+		public void RealWebApplicationBuilder_DataSettingsOverrideBundledSettings()
+		{
+			WriteSettings(
+				"""{"Probe":"appsettings","Quartz":{"UpdateDns":"bundled"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
+				"""{"Probe":"appsettings-test"}""",
+				"""{"Probe":"data","Quartz":{"UpdateDns":"data"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
+
+			var builder = CreateRealBuilder();
+
+			Assert.That(builder.Configuration["Probe"], Is.EqualTo("data"));
+			Assert.That(builder.Configuration["Quartz:UpdateDns"], Is.EqualTo("data"));
+			Assert.That(builder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("data"));
+		}
+
+		[Test]
+		public void RealWebApplicationBuilder_EnvironmentAndCommandLineOverrideDataSettings()
+		{
+			WriteSettings(
+				"""{"Quartz":{"UpdateDns":"bundled"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
+				"""{"Quartz":{"UpdateDns":"appsettings-test"}}""",
+				"""{"Quartz":{"UpdateDns":"data"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
+
+			Environment.SetEnvironmentVariable(QuartzEnvironmentVariable, "environment");
+			Environment.SetEnvironmentVariable(SerilogEnvironmentVariable, "environment");
+
+			var environmentBuilder = CreateRealBuilder();
+
+			Assert.That(environmentBuilder.Configuration["Quartz:UpdateDns"], Is.EqualTo("environment"));
+			Assert.That(environmentBuilder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("environment"));
+
+			var commandLineBuilder = CreateRealBuilder(
+				["--Quartz:UpdateDns", "command-line", "--Serilog:MinimumLevel:Default", "command-line"]);
+
+			Assert.That(commandLineBuilder.Configuration["Quartz:UpdateDns"], Is.EqualTo("command-line"));
+			Assert.That(commandLineBuilder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("command-line"));
+		}
+	}
+}

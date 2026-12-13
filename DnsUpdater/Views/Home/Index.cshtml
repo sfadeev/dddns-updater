@@ -1,6 +1,7 @@
 ﻿@using System.Reflection
 @using System.Runtime.InteropServices
-@model DnsUpdater.Services.DbUpdates;
+@model DnsUpdater.Models.HomeViewModel
+@addTagHelper Microsoft.AspNetCore.Mvc.TagHelpers.ScriptTagHelper, Microsoft.AspNetCore.Mvc.TagHelpers
 
 <!DOCTYPE html>
 <html lang="en">
@@ -14,7 +15,7 @@
 
 <dl>
     <dt>Last update (UTC)</dt>
-    <dd>@Model.LastDate</dd>
+    <dd>@Model.Updates.LastDate</dd>
 </dl>
 
 <table>
@@ -25,7 +26,7 @@
         <th>Message</th>
     </tr>
 
-    @foreach (var record in Model.Records)
+    @foreach (var record in Model.Updates.Records)
     {
         <tr>
             <th class="domain" colspan="4">
@@ -59,6 +60,42 @@
     <dt>Assembly</dt>
     <dd>@Assembly.GetEntryAssembly()</dd>
 </dl>
+
+<section id="router-watchdog" data-status-url="@Url.Action("RouterWatchdogStatus", "Home")">
+    <h2>Router Watchdog</h2>
+
+    <dl>
+        <dt>Router type</dt>
+        <dd id="watchdog-router-type">@(Model.RouterWatchdog.RouterType ?? "—")</dd>
+        <dt>Watchdog</dt>
+        <dd id="watchdog-enabled">@(Model.RouterWatchdog.Enabled ? "Enabled" : "Disabled")</dd>
+        <dt>Automatic reconnect</dt>
+        <dd id="watchdog-reconnect-enabled">@(Model.RouterWatchdog.ReconnectEnabled ? "Enabled" : "Disabled")</dd>
+        <dt>Current WAN IPv4</dt>
+        <dd id="watchdog-wan-address">@Model.RouterWatchdog.WanAddress</dd>
+        <dt>WAN classification</dt>
+        <dd id="watchdog-wan-classification">@Model.RouterWatchdog.WanClassification</dd>
+        <dt>Router uptime</dt>
+        <dd id="watchdog-router-uptime">@Model.RouterWatchdog.RouterUptime</dd>
+        <dt>Reconnect status</dt>
+        <dd>
+            <span id="watchdog-reconnect-status">@Model.RouterWatchdog.ReconnectStatus</span>
+            <span id="watchdog-reconnect-timer" hidden></span>
+        </dd>
+        <dt>Last reconnect outcome</dt>
+        <dd id="watchdog-reconnect-outcome">@(Model.RouterWatchdog.LastReconnectOutcome ?? "—")</dd>
+        <dt>Reconnect attempts</dt>
+        <dd id="watchdog-reconnect-attempts">@Model.RouterWatchdog.FailedReconnectAttempts / @Model.RouterWatchdog.MaxReconnectAttempts</dd>
+        <dt>Last successful check (UTC)</dt>
+        <dd id="watchdog-last-successful-check">@(Model.RouterWatchdog.LastSuccessfulCheck?.ToString("u") ?? "—")</dd>
+    </dl>
+
+    <form method="post" action="@Url.Action("Reconnect", "Home")"
+          onsubmit="return confirm('Reconnect the router WAN connection now? The router may reboot and Internet access will be interrupted.');">
+        @Html.AntiForgeryToken()
+        <button id="watchdog-reconnect-button" type="submit" disabled="@(Model.RouterWatchdog.CanReconnect == false)">Reconnect</button>
+    </form>
+</section>
 
 <script src="~/js/site.js" asp-append-version="true"></script>
 

@@ -78,13 +78,25 @@ namespace DnsUpdater.Services
 				
 				var content = new StringContent(bodyJson, System.Text.Encoding.UTF8,  "application/json");
 			
-				var httpClient = httpClientFactory.CreateClient();
+				var httpClient = httpClientFactory.CreateClient("Apprise");
 
 				var result = await httpClient.PostAsync(settings.ServiceUrl, content, cancellationToken);
 
 				result.EnsureSuccessStatusCode();
 			
 				return true;
+			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				logger.LogInformation("Apprise notification was cancelled during shutdown.\n{Message}", message);
+
+				return false;
+			}
+			catch (TaskCanceledException)
+			{
+				logger.LogWarning("Apprise notification timed out.\n{Message}", message);
+
+				return false;
 			}
 			catch (Exception ex)
 			{

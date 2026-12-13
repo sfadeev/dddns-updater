@@ -1,5 +1,6 @@
 using System.Net;
 using DnsUpdater.Models;
+using DnsUpdater.Services.RouterWatchdog;
 using Quartz;
 
 namespace DnsUpdater.Services.Jobs
@@ -24,35 +25,67 @@ namespace DnsUpdater.Services.Jobs
 	[DisallowConcurrentExecution]
 	public class UpdateDnsJob(ILogger<UpdateDnsJob> logger, IConfiguration configuration,
 		IIpResolver ipResolver, IIpProvider ipProvider, KeyedServiceProvider<IDnsProvider> keyedDnsServiceProvider,
-		IHealthcheckService healthcheckService, IMessageSender messageSender, IUpdateStorage storage) : IJob
+		IHealthcheckService healthcheckService, IMessageSender messageSender, IUpdateStorage storage,
+		IRouterWanStatusProvider routerWanStatusProvider, RouterWanWriteCoordinator dnsWriteCoordinator) : IJob
 	{
-		public async Task Execute(IJobExecutionContext context)
+		public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
 		{
-			await ExecuteAsync(context.CancellationToken);
+			await ExecuteAsync(cancellationToken);
 		}
 
-		private async Task ExecuteAsync(CancellationToken cancellationToken)
+		public async Task ExecuteAsync(CancellationToken cancellationToken)
 		{
 			await healthcheckService.Success(cancellationToken);
 
 			var dnsSettings = ReadDnsSettings();
-			
-			var currentIpAddressResult = await ipProvider.GetCurrentIpAddress(cancellationToken);
-			
-			if (currentIpAddressResult.Success == false)
-			{
-				await messageSender.Send(Messages.CurrentIpError(currentIpAddressResult.Error), MessageType.Failure, cancellationToken);
 
-				return;
+			IPAddress currentIpAddress;
+
+			if (routerWanStatusProvider.Enabled)
+			{
+				var snapshot = routerWanStatusProvider.GetSnapshot();
+
+				if (routerWanStatusProvider.IsStale(snapshot))
+				{
+					logger.LogInformation("DNS update suspended because the router WAN status is stale.");
+
+					return;
+				}
+
+				if (snapshot.IsPublic == false || snapshot.Address == null)
+				{
+					logger.LogInformation(
+						"DNS update suspended because the router WAN IPv4 address is not a confirmed public address " +
+						"(state: {State}, detail: {Detail}).",
+						snapshot.State, snapshot.Detail);
+
+					return;
+				}
+
+				// The router WAN address is the sole authoritative source while the
+				// watchdog is enabled. External IP providers are deliberately not
+				// queried, and there is no fallback when router monitoring fails.
+				currentIpAddress = snapshot.Address;
 			}
-
-			var currentIpAddress = currentIpAddressResult.Data!;
-			
-			if (currentIpAddress.IsNotGloballyReachableV4())
+			else
 			{
-				await messageSender.Send(Messages.PrivateIpWarning(currentIpAddress), MessageType.Warning, cancellationToken);
-				
-				return;
+				var currentIpAddressResult = await ipProvider.GetCurrentIpAddress(cancellationToken);
+
+				if (currentIpAddressResult.Success == false)
+				{
+					await messageSender.Send(Messages.CurrentIpError(currentIpAddressResult.Error), MessageType.Failure, cancellationToken);
+
+					return;
+				}
+
+				currentIpAddress = currentIpAddressResult.Data!;
+
+				if (currentIpAddress.IsNotGloballyReachableV4())
+				{
+					await messageSender.Send(Messages.PrivateIpWarning(currentIpAddress), MessageType.Warning, cancellationToken);
+
+					return;
+				}
 			}
 
 			var tasks = dnsSettings
@@ -85,8 +118,21 @@ namespace DnsUpdater.Services.Jobs
 						{
 							logger.LogInformation("Resolved IPs {ips} for {domain} does not contains current IP address, updating DNS records.", ips, domain);
 
-							var result = await provider.UpdateAsync(settings, domain, currentIpAddress, cancellationToken);
-								
+							var write = await dnsWriteCoordinator.ExecuteDnsWriteAsync(currentIpAddress,
+								() => provider.UpdateAsync(settings, domain, currentIpAddress, cancellationToken),
+								cancellationToken);
+
+							if (write.Executed == false)
+							{
+								logger.LogInformation(
+									"DNS write for {domain} was skipped because the router WAN state changed or became stale.",
+									domain);
+
+								continue;
+							}
+
+							var result = write.Value!;
+
 							switch (result.Status)
 							{
 								case ResultStatus.Success:

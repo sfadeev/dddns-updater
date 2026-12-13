@@ -1,10 +1,14 @@
+using DnsUpdater.Configuration;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
 using DnsUpdater.Services.DnsProviders;
 using DnsUpdater.Services.IpProviders;
 using DnsUpdater.Services.Jobs;
+using DnsUpdater.Services.RouterWatchdog;
+using Microsoft.Extensions.Options;
 using Quartz;
 using Serilog;
+using Serilog.Events;
 using Serilog.Extensions.Logging;
 
 namespace DnsUpdater
@@ -26,12 +30,21 @@ namespace DnsUpdater
 			{
 				var builder = WebApplication.CreateBuilder(args);
 
-				builder.Configuration.AddJsonFile(ConfigFilePath, true, true);
+				ConfigurationSetup.AddDataSettingsFile(builder.Configuration,
+					builder.Environment.ContentRootFileProvider, ConfigFilePath);
 
 				builder
 					.Configure<AppOptions>()
 					.Configure<AppriseOptions>()
-					.Configure<HealthcheckIoOptions>();
+					.Configure<HealthcheckIoOptions>()
+					.Configure<RouterWatchdogOptions>();
+
+				builder.Services
+					.AddOptions<RouterWatchdogOptions>()
+					.ValidateOnStart();
+
+				builder.Services
+					.AddSingleton<IValidateOptions<RouterWatchdogOptions>, RouterWatchdogOptionsValidator>();
 				
 				builder.Services
 					.AddSerilog((services, lc) => lc
@@ -39,9 +52,23 @@ namespace DnsUpdater
 						.ReadFrom.Services(services));
 
 				builder.Services
+					.AddHttpClient("Apprise", client => client.Timeout = TimeSpan.FromSeconds(5));
+
+				builder.Services
 					.AddHttpClient()
 					.AddServiceKeyProvider()
 					.AddHostedService<BackgroundMessenger>()
+					.AddSingleton(TimeProvider.System)
+					.AddSingleton<IWatchdogClock, SystemWatchdogClock>()
+					.AddSingleton<IRouterWatchdogStateStore, JsonRouterWatchdogStateStore>()
+					.AddSingleton<IRouterProviderFactory, RouterProviderFactory>()
+					.AddSingleton<RouterWanStatusProvider>()
+					.AddSingleton<IRouterWanStatusProvider>(services =>
+						services.GetRequiredService<RouterWanStatusProvider>())
+					.AddSingleton<RouterWanWriteCoordinator>()
+					.AddSingleton<IDnsUpdateTrigger, QuartzDnsUpdateTrigger>()
+					.AddSingleton<RouterWatchdog>()
+					.AddHostedService<RouterWatchdogHostedService>()
 					.AddSingleton<IIpResolver, DnsClientIpResolver>()
 					.AddSingleton<IIpProvider, DefaultIpProvider>()
 					.AddSingleton<IUpdateStorage, JsonUpdateStorage>()
@@ -75,7 +102,23 @@ namespace DnsUpdater
 
 				var app = builder.Build();
 
-				app.UseSerilogRequestLogging();
+				app.UseSerilogRequestLogging(options =>
+				{
+					options.GetLevel = (httpContext, _, exception) =>
+					{
+						if (exception != null || httpContext.Response.StatusCode > 499)
+						{
+							return LogEventLevel.Error;
+						}
+
+						if (httpContext.Response.StatusCode > 399)
+						{
+							return LogEventLevel.Warning;
+						}
+
+						return LogEventLevel.Debug;
+					};
+				});
 				
 				if (app.Environment.IsDevelopment() == false)
 				{

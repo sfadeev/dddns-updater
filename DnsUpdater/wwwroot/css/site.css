@@ -56,3 +56,29 @@ dt {
 dd {
     grid-column-start: 2;
 }
+
+h2 {
+    margin: 18px 0 8px;
+    font-size: 14px;
+}
+
+button {
+    padding: 4px 10px;
+    border: 1px solid #aaa;
+    border-radius: 4px;
+    background-color: #f7f7f7;
+    color: #333;
+    cursor: pointer;
+}
+
+button:disabled {
+    color: #aaa;
+    cursor: default;
+}
+
+.notice {
+    margin: 0 0 10px;
+    padding: 4px 8px;
+    border: 1px solid #ddd;
+    background-color: #f7f7f7;
+}

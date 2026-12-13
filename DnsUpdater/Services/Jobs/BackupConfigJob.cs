@@ -6,17 +6,17 @@ namespace DnsUpdater.Services.Jobs
 	[DisallowConcurrentExecution]
 	public class BackupConfigJob(ILogger<UpdateDnsJob> logger, IMessageSender messageSender, IUpdateStorage storage) : IJob
 	{
-		public async Task Execute(IJobExecutionContext context)
+		public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
 		{
 			try
 			{
-				var result = await storage.Backup(BackupMode.Auto, context.CancellationToken);
+				var result = await storage.Backup(BackupMode.Auto, cancellationToken);
 
 				if (result.Success)
 				{
 					await messageSender.Send(
 						Messages.BackupCreated(result.Data!.Name, result.Data!.Length),
-						MessageType.Info, context.CancellationToken);
+						MessageType.Info, cancellationToken);
 				}
 			}
 			catch (Exception ex)
@@ -27,7 +27,7 @@ namespace DnsUpdater.Services.Jobs
 				
 				await messageSender.Send(
 					Messages.BackupFailed(message),
-					MessageType.Failure, context.CancellationToken);
+					MessageType.Failure, cancellationToken);
 			}
 		}
 	}

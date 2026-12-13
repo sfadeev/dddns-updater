@@ -29,8 +29,8 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 			var settings = CreateSettings();
 
 			// act
-			var exception = Assert.ThrowsAsync<InvalidOperationException>(
-				() => provider.UpdateAsync(settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None))!;
+			var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+				() => provider.UpdateAsync(settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None));
 
 			// assert
 			Assert.That(exception, Is.Not.InstanceOf<NullReferenceException>());

@@ -18,6 +18,7 @@ Inspired by [qdm12/ddns-updater](https://github.com/qdm12/ddns-updater)
 7. **Optional** Send notifications with [Apprise](https://github.com/caronc/apprise)
 8. **Optional** Healthcheck with [Healthchecks.io](https://healthchecks.io/)
 9. **Optional** Integration with logging systems e.g. [Seq](https://datalust.co/seq)
+10. **Optional** Router watchdog for WAN monitoring and CGNAT recovery (Iskratel RT-GM-3)
 
 ## Setup
 
@@ -63,7 +64,23 @@ services:
 ## Configuration
 
 Main configuration of service is stored in `appsettings.json` supplied in docker image.
-File `data/settings.json` loaded after `appsettings.json` and extends main configuration using [.NET configuration rules](https://learn.microsoft.com/en-us/dotnet/core/extensions/configuration).
+
+Configuration precedence, from lowest to highest:
+
+1. Built-in defaults.
+2. `appsettings.json`.
+3. `appsettings.{Environment}.json`.
+4. `data/settings.json`.
+5. Environment variables.
+6. Command-line arguments.
+
+Later sources override earlier ones by key. Existing `data/settings.json` files
+continue to override the bundled defaults.
+
+Web UI authentication and authorization are intentionally outside the scope of
+this service. The operator is responsible for restricting access through network
+isolation, firewall rules, an authenticated reverse proxy or other external
+mechanisms.
 
 Start with the following sample content in `data/settings.json`:
 
@@ -106,6 +123,104 @@ Common options in section `Settings`
 | `MaxUpdatesPerDomain`  | `10`                  | Max records in updates history stored for each domain |
 | `MaxBackups`           | `7`                   | Max backup files count                                |
 
+
+### Router Watchdog
+
+Optional. Monitors the router WAN IPv4 address and, when enabled, uses it as the
+only IP source for DNS updates. Automatic reconnection is separately disabled by
+default.
+
+```json
+{
+  "RouterWatchdog": {
+    "Enabled": true,
+    "ReconnectEnabled": false,
+    "Router": {
+      "Type": "IskratelRtGm3",
+      "Host": "192.168.0.1",
+      "Username": "superadmin",
+      "Password": "router-password"
+    }
+  }
+}
+```
+
+Policy values and provider-specific connection defaults can be omitted. `Type`,
+`Host`, `Username` and `Password` are required when the watchdog is enabled. With
+`Enabled: false`, external IP discovery and the existing DNS schedule are
+unchanged. With `Enabled: true`, external IP
+providers are not queried, and DNS updates are suspended while the WAN IPv4
+address is nonpublic, unavailable, stale or a reconnection is in progress. A
+confirmed public address resumes updates and requests an immediate DNS update.
+`ReconnectEnabled: false` keeps monitoring-only mode.
+
+#### Watchdog settings
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `Enabled` | `false` | Enables router monitoring and router-based IP discovery. |
+| `ReconnectEnabled` | `false` | Allows automatic WAN reconnection for a nonpublic IPv4 address. Requires `Enabled`. |
+| `CheckIntervalSeconds` | `60` | Interval between regular WAN status checks. Must be positive. |
+| `ReconnectTimeoutSeconds` | provider default (Iskratel: `300`) | Maximum recovery time after initiating reconnection. |
+| `MaxReconnectAttempts` | `5` | Unsuccessful attempts allowed in one sequence before cooldown. |
+| `ReconnectCooldownSeconds` | `3600` | Cooldown after the attempt limit is reached. Monitoring continues during cooldown. |
+
+A completed reconnection that still yields a nonpublic address counts as
+unsuccessful. Attempt limits and cooldown survive application restarts.
+
+#### Router settings
+
+| Option | Required | Default | Description |
+| --- | --- | --- | --- |
+| `Type` | when enabled | | Router provider identifier. Current value: `IskratelRtGm3`. |
+| `Host` | when enabled | | Router hostname or IP address. |
+| `Port` | | `22` (Iskratel) | SSH management port. |
+| `Username` | when enabled | | Router username. |
+| `Password` | when enabled | | Router password. Never logged or included in notifications. |
+| `WanInterface` | | `ppp0.1` (Iskratel) | WAN interface to monitor. |
+| `HostKeyFingerprint` | | | Optional SSH SHA256 fingerprint, for example `SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og`. |
+
+For the Iskratel RT-GM-3, automatic reconnection reboots the router and
+interrupts Internet access.
+
+#### Environment variables
+
+Use the standard .NET syntax with double underscores. Environment variables
+override `data/settings.json`; command-line arguments override both:
+
+```sh
+RouterWatchdog__Enabled=true
+RouterWatchdog__ReconnectEnabled=false
+RouterWatchdog__Router__Password=router-password
+```
+
+Do not commit credentials to `data/settings.json` or any tracked file.
+
+#### SSH host key trust
+
+1. Configure `HostKeyFingerprint` for explicit trust (recommended), or let the
+   first successful connection pin the SHA256 fingerprint in
+   `data/router-watchdog.json` (trust on first use). A warning is logged.
+2. Every later connection must present the same key. A changed key is rejected,
+   a notification is sent, and the stored key is not replaced automatically.
+3. Obtain the fingerprint with:
+   ```sh
+   ssh-keyscan -p 22 -t rsa 192.168.0.1 | ssh-keygen -lf -
+   ```
+4. After a legitimate router replacement or factory reset, stop the application
+   and remove `known_host_key_fingerprint` from `data/router-watchdog.json`, or
+   set the new `HostKeyFingerprint` explicitly.
+
+The legacy SSH algorithms required by the Iskratel firmware are enabled only for
+this router connection.
+
+#### State file
+
+`data/router-watchdog.json` is runtime state in the existing `./data` volume. It
+stores `failed_reconnect_attempts`, `cooldown_until` and
+`known_host_key_fingerprint`. It contains no router password. Deleting it resets
+both reboot protection and pinned SSH trust, so do that deliberately. No
+additional volume is required.
 
 ### Providers
 
