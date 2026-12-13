@@ -70,13 +70,22 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 		public async Task<IRouterSshSession> OpenAsync(CancellationToken cancellationToken)
 		{
+			var username = settings.Username;
+			var password = settings.Password;
+
+			if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+			{
+				throw new InvalidOperationException(
+					"The Iskratel router provider requires RouterWatchdog:Router:Username and Router:Password.");
+			}
+
 			var expectation = await _hostKeyTrust.PrepareAsync(settings.HostKeyFingerprint, cancellationToken);
 
 			var observedFingerprint = (string?)null;
 			var hostKeyRejected = false;
 
-			var connectionInfo = new Renci.SshNet.ConnectionInfo(settings.Host, settings.Port, settings.Username,
-				new PasswordAuthenticationMethod(settings.Username, settings.Password))
+			var connectionInfo = new Renci.SshNet.ConnectionInfo(settings.Host, settings.Port, username,
+				new PasswordAuthenticationMethod(username, password))
 			{
 				Timeout = ConnectTimeout,
 				ChannelCloseTimeout = ChannelCloseTimeout

@@ -36,7 +36,8 @@ namespace DnsUpdater.Models
 		/// <summary>
 		/// Maximum time to wait for WAN connectivity to be restored after a
 		/// reconnection command, in seconds. When not set, the value is taken from
-		/// the selected router provider (Iskratel RT-GM-3: 300 seconds).
+		/// the selected router provider (Iskratel RT-GM-3: 300 seconds, Keenetic:
+		/// 180 seconds).
 		/// </summary>
 		public int? ReconnectTimeoutSeconds { get; set; }
 
@@ -70,33 +71,34 @@ namespace DnsUpdater.Models
 	public class RouterConnectionOptions
 	{
 		/// <summary>
-		/// Router provider identifier, for example <c>IskratelRtGm3</c>. Required
-		/// when the watchdog is enabled.
+		/// Router provider identifier: <c>IskratelRtGm3</c> or <c>Keenetic</c>.
+		/// Required when the watchdog is enabled.
 		/// </summary>
 		public string? Type { get; set; }
 
 		/// <summary>
-		/// Router hostname or IP address reachable from the application. Required
+		/// Router hostname or IP address reachable from the application. For Keenetic
+		/// this is the LAN address used for the direct HTTPS connection. Required
 		/// when the watchdog is enabled.
 		/// </summary>
 		public string? Host { get; set; }
 
 		/// <summary>
 		/// Management connection port. When not set, the router provider default is
-		/// used (Iskratel RT-GM-3: 22). Port 22 is the standard SSH port, not
-		/// necessarily the factory-configured port of the router.
+		/// used (Iskratel RT-GM-3: 22, Keenetic: 443). Port 22 is the standard SSH
+		/// port, not necessarily the factory-configured port of the router.
 		/// </summary>
 		public int? Port { get; set; }
 
 		/// <summary>
-		/// Authentication username. Required when the watchdog is enabled. Can be
+		/// Authentication username. Required by the Iskratel provider. Can be
 		/// supplied through an environment variable, for example
 		/// <c>RouterWatchdog__Router__Username</c>.
 		/// </summary>
 		public string? Username { get; set; }
 
 		/// <summary>
-		/// Authentication password. Required when the watchdog is enabled. Can be
+		/// Authentication password. Required by the Iskratel provider. Can be
 		/// supplied through an environment variable, for example
 		/// <c>RouterWatchdog__Router__Password</c>. The value is never logged or
 		/// included in notifications.
@@ -104,18 +106,34 @@ namespace DnsUpdater.Models
 		public string? Password { get; set; }
 
 		/// <summary>
+		/// RCI API access token. Required by the Keenetic provider. Can be supplied
+		/// through an environment variable, for example
+		/// <c>RouterWatchdog__Router__ApiToken</c>. The value is never logged or
+		/// included in notifications.
+		/// </summary>
+		public string? ApiToken { get; set; }
+
+		/// <summary>
+		/// TLS server name used by the Keenetic provider for SNI and certificate
+		/// validation. The TCP connection is still made to <see cref="Host"/>, so no
+		/// external DNS resolution is required. When not set, <see cref="Host"/> is
+		/// used. The router certificate must be valid for this name.
+		/// </summary>
+		public string? TlsServerName { get; set; }
+
+		/// <summary>
 		/// WAN interface to monitor. When not set, the router provider default is
-		/// used (Iskratel RT-GM-3: <c>ppp0.1</c>).
+		/// used (Iskratel RT-GM-3: <c>ppp0.1</c>, Keenetic: <c>PPPoE0</c>).
 		/// </summary>
 		public string? WanInterface { get; set; }
 
 		/// <summary>
-		/// Expected SSH host key fingerprint in OpenSSH SHA256 format, for example
-		/// <c>SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og</c>. When set, the
-		/// router must present exactly this key. When not set, the first successful
-		/// connection pins the fingerprint in the watchdog state file (trust on
-		/// first use) and later changes are rejected until the stored value is
-		/// removed or this property is set explicitly.
+		/// Expected SSH host key fingerprint, for example
+		/// <c>SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og</c>. Used by the
+		/// Iskratel provider only. When set, the router must present exactly this key.
+		/// When not set, the first successful connection pins the fingerprint in the
+		/// watchdog state file (trust on first use) and later changes are rejected
+		/// until the stored value is removed or this property is set explicitly.
 		/// </summary>
 		public string? HostKeyFingerprint { get; set; }
 	}
@@ -155,11 +173,26 @@ namespace DnsUpdater.Models
 		/// <summary>Router uptime reported by the provider, when available.</summary>
 		public TimeSpan? Uptime { get; init; }
 
-		public static WanStatus Connected(IPAddress address, string? detail = null, TimeSpan? uptime = null)
+		/// <summary>
+		/// Opaque identity of the current WAN session, when the provider reports one.
+		/// A change between observations is evidence of a new session but is not, by
+		/// itself, proof that the WAN address is public.
+		/// </summary>
+		public string? SessionId { get; init; }
+
+		/// <summary>
+		/// Uptime of the WAN session or interface, when the provider reports it. It is
+		/// distinct from router uptime; a decrease is evidence of a new session.
+		/// </summary>
+		public TimeSpan? ConnectionUptime { get; init; }
+
+		public static WanStatus Connected(IPAddress address, string? detail = null, TimeSpan? uptime = null,
+			string? sessionId = null, TimeSpan? connectionUptime = null)
 		{
 			return new WanStatus
 			{
-				State = WanConnectionState.Connected, LocalAddress = address, Detail = detail, Uptime = uptime
+				State = WanConnectionState.Connected, LocalAddress = address, Detail = detail, Uptime = uptime,
+				SessionId = sessionId, ConnectionUptime = connectionUptime
 			};
 		}
 
@@ -173,4 +206,10 @@ namespace DnsUpdater.Models
 			return new WanStatus { State = WanConnectionState.Unknown, Detail = detail, Uptime = uptime };
 		}
 	}
+
+	/// <summary>
+	/// WAN session identity observed immediately before a reconnection command. The
+	/// watchdog only uses it to verify that a new session exists afterwards.
+	/// </summary>
+	public sealed record WanSessionBaseline(string? SessionId, TimeSpan? ConnectionUptime);
 }

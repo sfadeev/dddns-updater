@@ -21,14 +21,25 @@ namespace DnsUpdater.Services.RouterWatchdog
 		/// WAN state separately.
 		/// </summary>
 		Task<Result> ReconnectWanAsync(CancellationToken cancellationToken);
+
+		/// <summary>
+		/// Session identity observed immediately before the last reconnection command,
+		/// when the provider can capture it. The watchdog uses it as additional proof
+		/// that a new WAN session exists after reconnection. Providers that cannot
+		/// observe sessions return <see langword="null"/>.
+		/// </summary>
+		WanSessionBaseline? GetReconnectBaseline()
+		{
+			return null;
+		}
 	}
 
 	/// <summary>
-	/// Defaults owned by a router provider. These values must not be applied to a
-	/// different router type.
+	/// Defaults and authentication requirements owned by a router provider. These
+	/// values must not be applied to a different router type.
 	/// </summary>
 	public sealed record RouterProviderDefaults(string Type, int DefaultPort, string DefaultWanInterface,
-		int ReconnectTimeoutSeconds);
+		int ReconnectTimeoutSeconds, bool RequiresPasswordAuthentication = true, bool RequiresApiToken = false);
 
 	/// <summary>
 	/// Creates the configured router provider and exposes its defaults for
@@ -48,6 +59,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 	public static class RouterProviderTypes
 	{
 		public const string IskratelRtGm3 = "IskratelRtGm3";
+
+		public const string Keenetic = "Keenetic";
 	}
 
 	/// <summary>
@@ -57,6 +70,13 @@ namespace DnsUpdater.Services.RouterWatchdog
 	public static class RouterCommunicationErrors
 	{
 		public const string HostKeyVerificationFailed = "SSH host key verification failed";
+
+		/// <summary>
+		/// The reconnection command may have executed partially, so the previous WAN
+		/// observation can no longer be trusted. The watchdog suspends DNS updates
+		/// instead of restoring the previous address.
+		/// </summary>
+		public const string ReconnectOutcomeUncertain = "Router WAN reconnection outcome is uncertain";
 	}
 
 	public class RouterProviderFactory(IRouterWatchdogStateStore stateStore, ILoggerFactory loggerFactory)
@@ -65,6 +85,10 @@ namespace DnsUpdater.Services.RouterWatchdog
 		private static readonly RouterProviderDefaults IskratelDefaults = new(
 			RouterProviderTypes.IskratelRtGm3, 22, "ppp0.1", 300);
 
+		private static readonly RouterProviderDefaults KeeneticDefaults = new(
+			RouterProviderTypes.Keenetic, 443, "PPPoE0", 180, RequiresPasswordAuthentication: false,
+			RequiresApiToken: true);
+
 		public bool IsSupported(string? type)
 		{
 			return GetDefaults(type) != null;
@@ -72,8 +96,13 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 		public RouterProviderDefaults? GetDefaults(string? type)
 		{
-			return string.Equals(type, RouterProviderTypes.IskratelRtGm3, StringComparison.OrdinalIgnoreCase)
-				? IskratelDefaults
+			if (string.Equals(type, RouterProviderTypes.IskratelRtGm3, StringComparison.OrdinalIgnoreCase))
+			{
+				return IskratelDefaults;
+			}
+
+			return string.Equals(type, RouterProviderTypes.Keenetic, StringComparison.OrdinalIgnoreCase)
+				? KeeneticDefaults
 				: null;
 		}
 
@@ -97,8 +126,10 @@ namespace DnsUpdater.Services.RouterWatchdog
 				Type = defaults.Type,
 				Host = router.Host!,
 				Port = router.Port ?? defaults.DefaultPort,
-				Username = router.Username!,
-				Password = router.Password!,
+				Username = router.Username,
+				Password = router.Password,
+				ApiToken = string.IsNullOrWhiteSpace(router.ApiToken) ? null : router.ApiToken.Trim(),
+				TlsServerName = string.IsNullOrWhiteSpace(router.TlsServerName) ? null : router.TlsServerName.Trim(),
 				WanInterface = string.IsNullOrWhiteSpace(router.WanInterface)
 					? defaults.DefaultWanInterface
 					: router.WanInterface!,
@@ -107,22 +138,32 @@ namespace DnsUpdater.Services.RouterWatchdog
 					: router.HostKeyFingerprint.Trim()
 			};
 
-			if (!string.Equals(defaults.Type, RouterProviderTypes.IskratelRtGm3, StringComparison.OrdinalIgnoreCase))
+			if (string.Equals(defaults.Type, RouterProviderTypes.IskratelRtGm3, StringComparison.OrdinalIgnoreCase))
 			{
-				throw new InvalidOperationException($"Unsupported router type '{defaults.Type}'.");
+				var sessionFactory = new IskratelSshSessionFactory(settings, stateStore,
+					loggerFactory.CreateLogger<IskratelSshSessionFactory>());
+
+				return new IskratelRouterProvider(settings, sessionFactory,
+					loggerFactory.CreateLogger<IskratelRouterProvider>());
 			}
 
-			var sessionFactory = new IskratelSshSessionFactory(settings, stateStore,
-				loggerFactory.CreateLogger<IskratelSshSessionFactory>());
+			if (string.Equals(defaults.Type, RouterProviderTypes.Keenetic, StringComparison.OrdinalIgnoreCase))
+			{
+				var rciClient = new KeeneticRciClient(settings,
+					loggerFactory.CreateLogger<KeeneticRciClient>());
 
-			return new IskratelRouterProvider(settings, sessionFactory,
-				loggerFactory.CreateLogger<IskratelRouterProvider>());
+				return new KeeneticRouterProvider(settings, rciClient,
+					loggerFactory.CreateLogger<KeeneticRouterProvider>());
+			}
+
+			throw new InvalidOperationException($"Unsupported router type '{defaults.Type}'.");
 		}
 	}
 
 	/// <summary>
 	/// Fully resolved router connection settings. Defaults are resolved from the
-	/// selected provider before this object is created.
+	/// selected provider before this object is created. Authentication fields that
+	/// the selected provider does not use remain <see langword="null"/>.
 	/// </summary>
 	public sealed class RouterConnectionSettings
 	{
@@ -132,9 +173,20 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 		public required int Port { get; init; }
 
-		public required string Username { get; init; }
+		/// <summary>SSH username used by the Iskratel provider.</summary>
+		public string? Username { get; init; }
 
-		public required string Password { get; init; }
+		/// <summary>SSH password used by the Iskratel provider.</summary>
+		public string? Password { get; init; }
+
+		/// <summary>RCI API token used by the Keenetic provider.</summary>
+		public string? ApiToken { get; init; }
+
+		/// <summary>
+		/// TLS server name used by the Keenetic provider for SNI and certificate
+		/// validation while the TCP connection goes directly to <see cref="Host"/>.
+		/// </summary>
+		public string? TlsServerName { get; init; }
 
 		public required string WanInterface { get; init; }
 

@@ -43,9 +43,17 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		public Func<CancellationToken, Task<Result>> Reconnect { get; set; } =
 			_ => Task.FromResult(Result.CreateSuccessResult());
 
+		/// <summary>Optional session baseline returned after a reconnection command.</summary>
+		public WanSessionBaseline? ReconnectBaseline { get; set; }
+
 		public int ReconnectCalls => _reconnectCalls;
 
 		public int MaxConcurrentReconnects => _maxConcurrentReconnects;
+
+		public WanSessionBaseline? GetReconnectBaseline()
+		{
+			return ReconnectBaseline;
+		}
 
 		public Task<Result<WanStatus>> GetWanStatusAsync(CancellationToken cancellationToken)
 		{

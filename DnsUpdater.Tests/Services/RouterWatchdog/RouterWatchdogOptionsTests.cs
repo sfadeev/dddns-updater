@@ -156,6 +156,57 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			Assert.That(result.Succeeded, Is.True, result.FailureMessage);
 		}
+
+		private static RouterWatchdogOptions CreateKeeneticOptions(Action<RouterWatchdogOptions>? configure = null)
+		{
+			var options = new RouterWatchdogOptions
+			{
+				Enabled = true,
+				Router = new RouterConnectionOptions
+				{
+					Type = RouterProviderTypes.Keenetic,
+					Host = "192.168.1.1",
+					ApiToken = "token-value",
+					TlsServerName = "router.example.net"
+				}
+			};
+
+			configure?.Invoke(options);
+
+			return options;
+		}
+
+		[Test]
+		public void Validation_WhenKeeneticWithTokenAndTlsName_Succeeds()
+		{
+			var result = CreateValidator().Validate(null, CreateKeeneticOptions());
+
+			Assert.That(result.Succeeded, Is.True, result.FailureMessage);
+		}
+
+		[Test]
+		public void Validation_WhenKeeneticWithoutToken_FailsAndDoesNotRequirePassword()
+		{
+			var options = CreateKeeneticOptions(x => x.Router.ApiToken = null);
+
+			var result = CreateValidator().Validate(null, options);
+
+			Assert.That(result.Failed, Is.True);
+			Assert.That(result.FailureMessage, Does.Contain("Router:ApiToken"));
+			Assert.That(result.FailureMessage, Does.Not.Contain("Router:Username"));
+			Assert.That(result.FailureMessage, Does.Not.Contain("Router:Password"));
+		}
+
+		[Test]
+		public void Validation_WhenTlsServerNameMalformed_Fails()
+		{
+			var options = CreateKeeneticOptions(x => x.Router.TlsServerName = "not a host name");
+
+			var result = CreateValidator().Validate(null, options);
+
+			Assert.That(result.Failed, Is.True);
+			Assert.That(result.FailureMessage, Does.Contain("TlsServerName"));
+		}
 	}
 
 	public class RouterProviderDefaultsTests
@@ -174,12 +225,27 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(defaults!.DefaultPort, Is.EqualTo(22));
 			Assert.That(defaults.DefaultWanInterface, Is.EqualTo("ppp0.1"));
 			Assert.That(defaults.ReconnectTimeoutSeconds, Is.EqualTo(300));
+			Assert.That(defaults.RequiresPasswordAuthentication, Is.True);
+			Assert.That(defaults.RequiresApiToken, Is.False);
+		}
+
+		[Test]
+		public void KeeneticDefaults_AreOwnedByProvider()
+		{
+			var defaults = CreateFactory().GetDefaults(RouterProviderTypes.Keenetic);
+
+			Assert.That(defaults, Is.Not.Null);
+			Assert.That(defaults!.DefaultPort, Is.EqualTo(443));
+			Assert.That(defaults.DefaultWanInterface, Is.EqualTo("PPPoE0"));
+			Assert.That(defaults.ReconnectTimeoutSeconds, Is.EqualTo(180));
+			Assert.That(defaults.RequiresPasswordAuthentication, Is.False);
+			Assert.That(defaults.RequiresApiToken, Is.True);
 		}
 
 		[Test]
 		public void UnknownType_HasNoDefaults()
 		{
-			Assert.That(CreateFactory().GetDefaults("Keenetic"), Is.Null);
+			Assert.That(CreateFactory().GetDefaults("OpenWrt"), Is.Null);
 		}
 
 		[Test]
@@ -221,6 +287,33 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			options.ReconnectTimeoutSeconds = 240;
 
 			Assert.That(factory.ResolveReconnectTimeoutSeconds(options), Is.EqualTo(240));
+		}
+
+		[Test]
+		public void Create_KeeneticAppliesDefaultsAndToken()
+		{
+			var factory = CreateFactory();
+			var options = new RouterWatchdogOptions
+			{
+				Enabled = true,
+				Router = new RouterConnectionOptions
+				{
+					Type = RouterProviderTypes.Keenetic,
+					Host = "192.168.1.1",
+					ApiToken = " token-value ",
+					TlsServerName = " router.example.net "
+				}
+			};
+
+			var provider = (KeeneticRouterProvider)factory.Create(options);
+
+			Assert.That(provider.ConnectionSettings.Port, Is.EqualTo(443));
+			Assert.That(provider.ConnectionSettings.WanInterface, Is.EqualTo("PPPoE0"));
+			Assert.That(provider.ConnectionSettings.ApiToken, Is.EqualTo("token-value"));
+			Assert.That(provider.ConnectionSettings.TlsServerName, Is.EqualTo("router.example.net"));
+			Assert.That(provider.ConnectionSettings.Username, Is.Null);
+			Assert.That(provider.ConnectionSettings.Password, Is.Null);
+			Assert.That(factory.ResolveReconnectTimeoutSeconds(options), Is.EqualTo(180));
 		}
 	}
 }

@@ -29,7 +29,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 	}
 
 	public sealed record RouterWanSnapshot(RouterWanState State, IPAddress? Address, DateTimeOffset ObservedAt,
-		string? Detail, TimeSpan? RouterUptime = null)
+		string? Detail, TimeSpan? RouterUptime = null, string? SessionId = null,
+		TimeSpan? ConnectionUptime = null)
 	{
 		public bool IsPublic => State == RouterWanState.ConnectedPublic && Address != null;
 	}
@@ -158,11 +159,12 @@ namespace DnsUpdater.Services.RouterWatchdog
 		}
 
 		public void Report(RouterWanState state, IPAddress? address, DateTimeOffset observedAt, string? detail = null,
-			TimeSpan? routerUptime = null)
+			TimeSpan? routerUptime = null, string? sessionId = null, TimeSpan? connectionUptime = null)
 		{
 			lock (_sync)
 			{
-				_snapshot = new RouterWanSnapshot(state, address, observedAt, detail, routerUptime);
+				_snapshot = new RouterWanSnapshot(state, address, observedAt, detail, routerUptime, sessionId,
+					connectionUptime);
 			}
 		}
 

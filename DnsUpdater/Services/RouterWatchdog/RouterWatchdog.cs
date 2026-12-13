@@ -111,7 +111,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 					wanStatusProvider.Report(previousSnapshot.State, previousSnapshot.Address,
 						previousSnapshot.ObservedAt, "Manual WAN reconnection failed: " + error,
-						previousSnapshot.RouterUptime);
+						previousSnapshot.RouterUptime, previousSnapshot.SessionId,
+						previousSnapshot.ConnectionUptime);
 					wanStatusProvider.ReportReconnectOutcome("Failed — " + error);
 				}
 				finally
@@ -148,7 +149,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				wanStatusProvider.Report(previousSnapshot.State, previousSnapshot.Address,
 					previousSnapshot.ObservedAt, "Manual WAN reconnection blocked: " + Sanitize(ex.Message),
-					previousSnapshot.RouterUptime);
+					previousSnapshot.RouterUptime, previousSnapshot.SessionId,
+					previousSnapshot.ConnectionUptime);
 				wanStatusProvider.ReportReconnectOutcome("Blocked — watchdog state unavailable.");
 
 				return ManualReconnectStartResult.Started;
@@ -252,28 +254,20 @@ namespace DnsUpdater.Services.RouterWatchdog
 			{
 				if (status.LocalAddress.IsNotGloballyReachableV4())
 				{
-					await HandleNonPublicAsync(previousState, now, status.LocalAddress, status.Detail,
-						status.Uptime, cancellationToken);
+					await HandleNonPublicAsync(previousState, now, status, cancellationToken);
 				}
 				else
 				{
-					await HandlePublicAsync(previousState, now, status.LocalAddress, status.Detail, status.Uptime,
-						cancellationToken);
+					await HandlePublicAsync(previousState, now, status, cancellationToken);
 				}
 
 				return;
 			}
 
-			if (status.State == WanConnectionState.Disconnected)
-			{
-				await HandleUnavailableAsync(previousState, now, RouterWanState.Disconnected, status.Detail,
-					status.Uptime, cancellationToken);
-			}
-			else
-			{
-				await HandleUnavailableAsync(previousState, now, RouterWanState.Unknown, status.Detail,
-					status.Uptime, cancellationToken);
-			}
+			await HandleUnavailableAsync(previousState, now,
+				status.State == WanConnectionState.Disconnected
+					? RouterWanState.Disconnected
+					: RouterWanState.Unknown, status, cancellationToken);
 		}
 
 		private async Task HandleCommunicationFailureAsync(RouterWanState previousState, DateTimeOffset now,
@@ -315,26 +309,31 @@ namespace DnsUpdater.Services.RouterWatchdog
 		}
 
 		private async Task HandleUnavailableAsync(RouterWanState previousState, DateTimeOffset now,
-			RouterWanState state, string? detail, TimeSpan? uptime, CancellationToken cancellationToken)
+			RouterWanState state, WanStatus status, CancellationToken cancellationToken)
 		{
-			wanStatusProvider.Report(state, null, now, detail, uptime);
+			wanStatusProvider.Report(state, null, now, status.Detail, status.Uptime, status.SessionId,
+				status.ConnectionUptime);
 
 			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
 
 			if (previousState is not (RouterWanState.Disconnected or RouterWanState.Unknown))
 			{
-				logger.LogWarning("Router WAN is unavailable: {Detail}", detail);
+				logger.LogWarning("Router WAN is unavailable: {Detail}", status.Detail);
 
-				await NotifyAsync(Messages.RouterWanUnavailable(detail), MessageType.Warning, cancellationToken);
+				await NotifyAsync(Messages.RouterWanUnavailable(status.Detail), MessageType.Warning,
+					cancellationToken);
 			}
 
 			_lastState = state;
 		}
 
-		private async Task HandlePublicAsync(RouterWanState previousState, DateTimeOffset now, IPAddress address,
-			string? detail, TimeSpan? uptime, CancellationToken cancellationToken)
+		private async Task HandlePublicAsync(RouterWanState previousState, DateTimeOffset now, WanStatus status,
+			CancellationToken cancellationToken)
 		{
-			wanStatusProvider.Report(RouterWanState.ConnectedPublic, address, now, detail, uptime);
+			var address = status.LocalAddress!;
+
+			wanStatusProvider.Report(RouterWanState.ConnectedPublic, address, now, status.Detail, status.Uptime,
+				status.SessionId, status.ConnectionUptime);
 
 			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
 			await ResetReconnectStateAsync(cancellationToken);
@@ -351,10 +350,13 @@ namespace DnsUpdater.Services.RouterWatchdog
 			_lastState = RouterWanState.ConnectedPublic;
 		}
 
-		private async Task HandleNonPublicAsync(RouterWanState previousState, DateTimeOffset now, IPAddress address,
-			string? detail, TimeSpan? uptime, CancellationToken cancellationToken)
+		private async Task HandleNonPublicAsync(RouterWanState previousState, DateTimeOffset now, WanStatus status,
+			CancellationToken cancellationToken)
 		{
-			wanStatusProvider.Report(RouterWanState.ConnectedNonPublic, address, now, detail, uptime);
+			var address = status.LocalAddress!;
+
+			wanStatusProvider.Report(RouterWanState.ConnectedNonPublic, address, now, status.Detail, status.Uptime,
+				status.SessionId, status.ConnectionUptime);
 
 			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
 
@@ -457,11 +459,16 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (OperationCanceledException)
 			{
-				reconnectResult = Result.CreateErrorResult("The reconnection recovery budget was exhausted.");
+				// The command may have reached the router before the budget expired,
+				// so the previous WAN observation can no longer be trusted.
+				reconnectResult = Result.CreateErrorResult(
+					$"{RouterCommunicationErrors.ReconnectOutcomeUncertain}: " +
+					"the reconnection recovery budget was exhausted.");
 			}
 			catch (Exception ex)
 			{
-				reconnectResult = Result.CreateErrorResult(Sanitize(ex.Message));
+				reconnectResult = Result.CreateErrorResult(
+					$"{RouterCommunicationErrors.ReconnectOutcomeUncertain}: {Sanitize(ex.Message)}");
 			}
 
 			if (reconnectResult.Success == false)
@@ -480,7 +487,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 				var address = recovery.Status!.LocalAddress!;
 
 				wanStatusProvider.Report(RouterWanState.ConnectedPublic, address, verifiedAt,
-					$"Reconnection succeeded; public IPv4 {address}.", recovery.Status?.Uptime);
+					$"Reconnection succeeded; public IPv4 {address}.", recovery.Status?.Uptime,
+					recovery.Status?.SessionId, recovery.Status?.ConnectionUptime);
 				wanStatusProvider.ReportReconnectOutcome($"Succeeded — public IPv4 {address}.");
 
 				if (countAutomaticAttempt)
@@ -509,7 +517,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			wanStatusProvider.Report(finalState, recovery.Status?.LocalAddress, verifiedAt,
 				recovery.Status?.Detail ?? "WAN state could not be verified after reconnection.",
-				recovery.Status?.Uptime);
+				recovery.Status?.Uptime, recovery.Status?.SessionId, recovery.Status?.ConnectionUptime);
 
 			var reason = recovery.Status switch
 			{
@@ -539,14 +547,24 @@ namespace DnsUpdater.Services.RouterWatchdog
 		private async Task HandleFailedReconnectAsync(RouterWanSnapshot previousSnapshot, string? error,
 			bool countAutomaticAttempt, CancellationToken cancellationToken)
 		{
-			var restoreState = previousSnapshot.State == RouterWanState.Reconnecting
+			var outcomeUncertain = error?.Contains(RouterCommunicationErrors.ReconnectOutcomeUncertain,
+				StringComparison.OrdinalIgnoreCase) == true;
+
+			// A command whose outcome is unknown may have left the WAN unusable.
+			// Publishing the previous public address again would let DNS writes use it
+			// until the snapshot expires, so suspend updates until a fresh check.
+			var restoreState = outcomeUncertain || previousSnapshot.State == RouterWanState.Reconnecting
 				? RouterWanState.Unknown
 				: previousSnapshot.State;
 
 			// Restore the original observation timestamp. A failed command is not a
 			// fresh WAN observation and must not make an old public address look new.
-			wanStatusProvider.Report(restoreState, previousSnapshot.Address, previousSnapshot.ObservedAt, error,
-				previousSnapshot.RouterUptime);
+			wanStatusProvider.Report(restoreState,
+				outcomeUncertain ? null : previousSnapshot.Address,
+				previousSnapshot.ObservedAt, error,
+				outcomeUncertain ? null : previousSnapshot.RouterUptime,
+				outcomeUncertain ? null : previousSnapshot.SessionId,
+				outcomeUncertain ? null : previousSnapshot.ConnectionUptime);
 			wanStatusProvider.ReportReconnectOutcome($"Failed — {error}");
 
 			await NotifyAsync(Messages.RouterReconnectFailed(error), MessageType.Failure, cancellationToken);
@@ -565,12 +583,17 @@ namespace DnsUpdater.Services.RouterWatchdog
 		{
 			var pollInterval = TimeSpan.FromSeconds(10);
 
-			WanStatus? lastStatus = null;
-			var sawUnavailable = false;
+			// A provider may have captured the pre-command session itself, which is
+			// the only baseline available for a manual reconnect before the first
+			// monitoring check.
+			var baseline = _provider!.GetReconnectBaseline();
 
-			// The reboot wrapper sleeps before rebooting. Waiting one full poll
-			// interval before the first observation avoids accepting the pre-reboot
-			// WAN state as recovery.
+			WanStatus? lastStatus = null;
+			var sawDisconnect = false;
+
+			// Waiting one full poll interval before the first observation avoids
+			// accepting the pre-reconnect WAN state as recovery, including while a
+			// router is still executing its reconnect or reboot command.
 			var nextPollAt = clock.UtcNow + pollInterval;
 
 			while (true)
@@ -620,28 +643,26 @@ namespace DnsUpdater.Services.RouterWatchdog
 						if (status.State == WanConnectionState.Disconnected)
 						{
 							lastStatus = status;
-							sawUnavailable = true;
+							sawDisconnect = true;
 						}
 						else if (status.State == WanConnectionState.Connected && status.LocalAddress != null)
 						{
-							if (HasPostRebootEvidence(previousSnapshot, status, sawUnavailable))
+							if (HasRecoveryEvidence(previousSnapshot, baseline, status, sawDisconnect))
 							{
 								return new RecoveryResult(status);
 							}
 
-							// A connected pre-reboot state is not a completed recovery.
-							// Keep polling for a disconnect or a lower router uptime.
+							// A connected pre-reconnect state is not a completed recovery.
+							// Keep polling for a disconnect or new session evidence.
 						}
 						else
 						{
 							lastStatus = status;
-							sawUnavailable = true;
 						}
 					}
-					else
-					{
-						sawUnavailable = true;
-					}
+
+					// A failed read is not evidence of a disconnect. Only new session or
+					// router uptime evidence can confirm recovery in that case.
 				}
 				catch (OperationCanceledException) when (applicationToken.IsCancellationRequested)
 				{
@@ -653,8 +674,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 				}
 				catch (Exception ex)
 				{
-					sawUnavailable = true;
-
 					logger.LogDebug("WAN status check failed while waiting for recovery: {Error}",
 						Sanitize(ex.Message));
 				}
@@ -663,18 +682,54 @@ namespace DnsUpdater.Services.RouterWatchdog
 			return new RecoveryResult(lastStatus);
 		}
 
-		private static bool HasPostRebootEvidence(RouterWanSnapshot previousSnapshot, WanStatus status,
-			bool sawUnavailable)
+		/// <summary>
+		/// Recovery must be supported by evidence observed after the reconnection
+		/// command: a confirmed disconnect or a new WAN session. A connected status or
+		/// a failed read alone can be the unchanged pre-command state. When the
+		/// provider captured a fresh pre-command baseline, only that baseline is
+		/// authoritative; the older monitoring snapshot may predate an unrelated
+		/// session change.
+		/// </summary>
+		private static bool HasRecoveryEvidence(RouterWanSnapshot previousSnapshot,
+			WanSessionBaseline? baseline, WanStatus status, bool sawDisconnect)
 		{
-			if (sawUnavailable)
+			if (sawDisconnect)
 			{
 				return true;
 			}
 
-			return previousSnapshot.RouterUptime is { } previousUptime
-			       && status.Uptime is { } currentUptime
-			       && currentUptime < previousUptime;
+			if (baseline is { } fresh && (fresh.SessionId != null || fresh.ConnectionUptime != null))
+			{
+				return HasNewSession(fresh.SessionId, fresh.ConnectionUptime, status);
+			}
+
+			// Providers that cannot capture a session baseline (Iskratel) rely on a
+			// lower router uptime, which proves a reboot.
+			if (previousSnapshot.RouterUptime is { } previousUptime
+			    && status.Uptime is { } currentUptime
+			    && currentUptime < previousUptime)
+			{
+				return true;
+			}
+
+			return HasNewSession(previousSnapshot.SessionId, previousSnapshot.ConnectionUptime, status);
 		}
+
+		private static bool HasNewSession(string? previousSessionId, TimeSpan? previousConnectionUptime,
+			WanStatus status)
+		{
+			if (string.IsNullOrEmpty(previousSessionId) == false
+			    && string.IsNullOrEmpty(status.SessionId) == false
+			    && string.Equals(previousSessionId, status.SessionId, StringComparison.Ordinal) == false)
+			{
+				return true;
+			}
+
+			return previousConnectionUptime is { } connectionUptime
+			       && status.ConnectionUptime is { } currentConnectionUptime
+			       && currentConnectionUptime < connectionUptime;
+		}
+
 		private async Task HandleUnsuccessfulAttemptAsync(DateTimeOffset now, CancellationToken cancellationToken)
 		{
 			if (_state!.FailedReconnectAttempts >= Options.MaxReconnectAttempts)
@@ -844,7 +899,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 		private string Sanitize(string? value)
 		{
-			return ExceptionUtils.Redact(value, Options.Router.Password);
+			return ExceptionUtils.Redact(value, Options.Router.Password, Options.Router.ApiToken);
 		}
 
 		private sealed record RecoveryResult(WanStatus? Status)

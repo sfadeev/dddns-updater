@@ -59,14 +59,32 @@ namespace DnsUpdater.Services.RouterWatchdog
 				failures.Add("RouterWatchdog:Router:Host is required.");
 			}
 
-			if (string.IsNullOrWhiteSpace(router.Username))
+			var defaults = providerFactory.GetDefaults(router.Type);
+
+			if (defaults?.RequiresPasswordAuthentication != false)
 			{
-				failures.Add("RouterWatchdog:Router:Username is required.");
+				if (string.IsNullOrWhiteSpace(router.Username))
+				{
+					failures.Add("RouterWatchdog:Router:Username is required.");
+				}
+
+				if (string.IsNullOrEmpty(router.Password))
+				{
+					failures.Add("RouterWatchdog:Router:Password is required.");
+				}
 			}
 
-			if (string.IsNullOrEmpty(router.Password))
+			if (defaults?.RequiresApiToken == true && string.IsNullOrWhiteSpace(router.ApiToken))
 			{
-				failures.Add("RouterWatchdog:Router:Password is required.");
+				failures.Add(
+					$"RouterWatchdog:Router:ApiToken is required for router type '{defaults.Type}'.");
+			}
+
+			if (string.IsNullOrWhiteSpace(router.TlsServerName) == false
+			    && Uri.CheckHostName(router.TlsServerName.Trim()) == UriHostNameType.Unknown)
+			{
+				failures.Add(
+					"RouterWatchdog:Router:TlsServerName must be a valid hostname, for example router.example.net.");
 			}
 
 			if (router.Port is <= 0 or > 65535)

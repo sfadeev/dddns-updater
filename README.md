@@ -18,7 +18,7 @@ Inspired by [qdm12/ddns-updater](https://github.com/qdm12/ddns-updater)
 7. **Optional** Send notifications with [Apprise](https://github.com/caronc/apprise)
 8. **Optional** Healthcheck with [Healthchecks.io](https://healthchecks.io/)
 9. **Optional** Integration with logging systems e.g. [Seq](https://datalust.co/seq)
-10. **Optional** Router watchdog for WAN monitoring and CGNAT recovery (Iskratel RT-GM-3)
+10. **Optional** Router watchdog for WAN monitoring and CGNAT recovery (Iskratel RT-GM-3, Keenetic)
 
 ## Setup
 
@@ -147,14 +147,38 @@ default.
 }
 ```
 
-Policy values and provider-specific connection defaults can be omitted. `Type`,
-`Host`, `Username` and `Password` are required when the watchdog is enabled. With
+Policy values and provider-specific connection defaults can be omitted. The
+required authentication values depend on the router type: Iskratel uses
+`Username` and `Password`, Keenetic uses `ApiToken`. With
 `Enabled: false`, external IP discovery and the existing DNS schedule are
 unchanged. With `Enabled: true`, external IP
 providers are not queried, and DNS updates are suspended while the WAN IPv4
 address is nonpublic, unavailable, stale or a reconnection is in progress. A
 confirmed public address resumes updates and requests an immediate DNS update.
 `ReconnectEnabled: false` keeps monitoring-only mode.
+
+Keenetic example (RCI over HTTPS with an access token):
+
+```json
+{
+  "RouterWatchdog": {
+    "Enabled": true,
+    "ReconnectEnabled": false,
+    "Router": {
+      "Type": "Keenetic",
+      "Host": "192.168.1.1",
+      "ApiToken": "router-token",
+      "TlsServerName": "router.example.net"
+    }
+  }
+}
+```
+
+Example values are placeholders. `TlsServerName` is the certificate hostname of
+the router, while `Host` remains its LAN address. Requests connect directly to
+`Host`, so router management does not depend on DNS or WAN connectivity, but the
+router certificate must be valid for `TlsServerName` and normal TLS validation
+stays enabled.
 
 #### Watchdog settings
 
@@ -163,7 +187,7 @@ confirmed public address resumes updates and requests an immediate DNS update.
 | `Enabled` | `false` | Enables router monitoring and router-based IP discovery. |
 | `ReconnectEnabled` | `false` | Allows automatic WAN reconnection for a nonpublic IPv4 address. Requires `Enabled`. |
 | `CheckIntervalSeconds` | `60` | Interval between regular WAN status checks. Must be positive. |
-| `ReconnectTimeoutSeconds` | provider default (Iskratel: `300`) | Maximum recovery time after initiating reconnection. |
+| `ReconnectTimeoutSeconds` | provider default (Iskratel: `300`, Keenetic: `180`) | Maximum recovery time after initiating reconnection. |
 | `MaxReconnectAttempts` | `5` | Unsuccessful attempts allowed in one sequence before cooldown. |
 | `ReconnectCooldownSeconds` | `3600` | Cooldown after the attempt limit is reached. Monitoring continues during cooldown. |
 
@@ -174,16 +198,21 @@ unsuccessful. Attempt limits and cooldown survive application restarts.
 
 | Option | Required | Default | Description |
 | --- | --- | --- | --- |
-| `Type` | when enabled | | Router provider identifier. Current value: `IskratelRtGm3`. |
+| `Type` | when enabled | | Router provider identifier: `IskratelRtGm3` or `Keenetic`. |
 | `Host` | when enabled | | Router hostname or IP address. |
-| `Port` | | `22` (Iskratel) | SSH management port. |
-| `Username` | when enabled | | Router username. |
-| `Password` | when enabled | | Router password. Never logged or included in notifications. |
-| `WanInterface` | | `ppp0.1` (Iskratel) | WAN interface to monitor. |
-| `HostKeyFingerprint` | | | Optional SSH SHA256 fingerprint, for example `SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og`. |
+| `Port` | | `22` (Iskratel), `443` (Keenetic) | Management connection port. |
+| `Username` | Iskratel | | SSH username. |
+| `Password` | Iskratel | | SSH password. Never logged or included in notifications. |
+| `ApiToken` | Keenetic | | RCI access token. Never logged or included in notifications. |
+| `TlsServerName` | | `Host` | Keenetic certificate hostname used for TLS SNI and validation while connecting directly to `Host`. |
+| `WanInterface` | | `ppp0.1` (Iskratel), `PPPoE0` (Keenetic) | WAN interface to monitor. |
+| `HostKeyFingerprint` | | | Iskratel only. Optional SSH SHA256 fingerprint, for example `SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og`. |
 
 For the Iskratel RT-GM-3, automatic reconnection reboots the router and
-interrupts Internet access.
+interrupts Internet access. For Keenetic, automatic reconnection disables and
+re-enables only the configured WAN interface; it does not reboot the router or
+save its configuration. Recovery is confirmed through fresh interface state and
+a new WAN session, not by the command acknowledgement alone.
 
 #### Environment variables
 
@@ -194,11 +223,12 @@ override `data/settings.json`; command-line arguments override both:
 RouterWatchdog__Enabled=true
 RouterWatchdog__ReconnectEnabled=false
 RouterWatchdog__Router__Password=router-password
+RouterWatchdog__Router__ApiToken=router-token
 ```
 
 Do not commit credentials to `data/settings.json` or any tracked file.
 
-#### SSH host key trust
+#### SSH host key trust (Iskratel only)
 
 1. Configure `HostKeyFingerprint` for explicit trust (recommended), or let the
    first successful connection pin the SHA256 fingerprint in
@@ -220,9 +250,9 @@ this router connection.
 
 `data/router-watchdog.json` is runtime state in the existing `./data` volume. It
 stores `failed_reconnect_attempts`, `cooldown_until` and
-`known_host_key_fingerprint`. It contains no router password. Deleting it resets
-both reboot protection and pinned SSH trust, so do that deliberately. No
-additional volume is required.
+`known_host_key_fingerprint`. It contains no router password or API token.
+Deleting it resets both reboot protection and pinned SSH trust, so do that
+deliberately. No additional volume is required.
 
 ### Providers
 
