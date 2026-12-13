@@ -6,7 +6,7 @@ Research date: 2026-12-12. Status: in progress. Target: optional router monitori
 
 - Router: Iskratel RT-GM-3, Rostelecom GPON, firmware 1.6.1379 (owner-reported).
 - Linux 3.18.21, MIPS, build dated 2024-05-31; BusyBox v1.00, msh shell.
-- LAN address: 192.168.0.1; SSH port: 2222; username: `superadmin`.
+- LAN address: 192.168.0.1; SSH port: 22; username: `superadmin`.
 - WAN: HSI PPPoE, interface `ppp0.1`, MTU 1450; VLAN 10/0 and NAT enabled (previously reported configuration).
 - Observed WAN IPv4: `100.127.131.212`, peer `100.127.128.1` (CGNAT example, not a fixed address).
 - Dropbear SSH server; shell process runs with root privileges as evidenced by the process listing. Avoid exposing legacy SSH on WAN.
@@ -16,7 +16,7 @@ Research date: 2026-12-12. Status: in progress. Target: optional router monitori
 Modern OpenSSH initially rejected key exchange and then host key negotiation. Server offered `diffie-hellman-group1-sha1,diffie-hellman-group14-sha1` and `ssh-rsa,ssh-dss`. The following combination worked, including noninteractive remote command execution (password authentication):
 
 ```sh
-ssh -p 2222 \
+ssh -p 22 \
   -o KexAlgorithms=+diffie-hellman-group14-sha1 \
   -o HostKeyAlgorithms=+ssh-rsa \
   superadmin@192.168.0.1 \
