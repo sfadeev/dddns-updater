@@ -15,7 +15,9 @@ namespace DnsUpdater
 {
 	public abstract class Program
 	{
-		public const string ConfigFilePath = "./data/settings.json";
+		public const string DataDirectoryPath = "./data";
+
+		public const string ConfigFilePath = DataDirectoryPath + "/settings.json";
 		
 		public static void Main(string[] args)
 		{
@@ -38,6 +40,9 @@ namespace DnsUpdater
 					.Configure<AppriseOptions>()
 					.Configure<HealthcheckIoOptions>()
 					.Configure<RouterWatchdogOptions>();
+
+				builder.Services
+					.AddPersistentDataProtection(Path.Combine(builder.Environment.ContentRootPath, DataDirectoryPath));
 
 				builder.Services
 					.AddOptions<RouterWatchdogOptions>()

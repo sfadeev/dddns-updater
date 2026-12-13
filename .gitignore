@@ -3,7 +3,7 @@
 ##
 ## Get latest from `dotnet new gitignore`
 
-# data - user settings
+# data - user settings, runtime state, and ASP.NET Core Data Protection keys
 data
 
 # dotenv files

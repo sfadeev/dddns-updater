@@ -25,7 +25,7 @@ Inspired by [qdm12/ddns-updater](https://github.com/qdm12/ddns-updater)
 ### Container
 
 1. Create a directory for program, e.g. `dddns-updater`
-2. In program directory create a directory `data` for settings and updates history files
+2. In program directory create a directory `data` for settings, updates history, and runtime state files
 3. Write a JSON configuration file in `data/settings.json`, for example:
 ```json
 {
@@ -123,6 +123,24 @@ Common options in section `Settings`
 | `MaxUpdatesPerDomain`  | `10`                  | Max records in updates history stored for each domain |
 | `MaxBackups`           | `7`                   | Max backup files count                                |
 
+
+### Data Protection keys
+
+ASP.NET Core Data Protection keys are persisted in
+`data/data-protection-keys` inside the existing data directory. This keeps
+antiforgery (CSRF) tokens valid across container redeployments, so the web UI
+reconnect form keeps working after the application is updated instead of being
+rejected because the key ring changed. The `./data:/app/data` volume already
+covers this directory; no additional volume or configuration is required.
+
+The application name used for the key ring is fixed to `dddns-updater`, so keys
+remain valid when the content root path differs, for example between a local run
+and a container image.
+
+The `data` directory is excluded from git and from the Docker build context.
+Never commit generated keys. Deleting `data/data-protection-keys` rotates the key
+ring and invalidates outstanding antiforgery tokens; new keys are generated on
+the next request.
 
 ### Router Watchdog
 
