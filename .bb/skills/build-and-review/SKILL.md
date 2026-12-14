@@ -1,6 +1,6 @@
 ---
 name: build-and-review
-description: "Implement a task in a BB Worktree, get independent review from a child thread in the same environment, fix confirmed defects in at most two rounds, then report."
+description: "Implement a task in a BB Worktree, get independent review from a child thread in the same environment, fix confirmed defects in at most three rounds, then report."
 ---
 
 # Build and review
@@ -38,13 +38,13 @@ before review.
    AGENTS.md compliance, only non-destructive checks, and findings by severity
    with file:line and evidence. Separate defects from suggestions.
 5. `bb thread wait <reviewer-id> --timeout 2h`; read `bb thread output`.
-6. Fix confirmed defects, rerun the affected tests, and commit; escalate
-   disputed or substantial findings to the user; decide ordinary matters
-   yourself.
-7. Run a second round with `bb thread tell <reviewer-id> --message-file -` in
-   the same reviewer thread, only if confirmed defects required fixes; it
-   reviews the full diff against all findings. Stop after two rounds and
-   report anything unresolved.
+6. Fix confirmed defects, rerun affected tests, and commit; escalate disputed or
+   substantial findings to the user; decide ordinary matters yourself. If none
+   were confirmed, end the review early.
+7. Otherwise run further rounds in the same reviewer thread with
+   `bb thread tell <reviewer-id> --message-file -`, only after fixes; each
+   reviews the full diff against all findings. Stop after three rounds and
+   report unresolved findings.
 
 ## 4. Report
 
