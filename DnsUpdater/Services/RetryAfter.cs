@@ -6,7 +6,7 @@ namespace DnsUpdater.Services
 	/// </summary>
 	public static class RetryAfter
 	{
-		public static TimeSpan? FromResponse(HttpResponseMessage response)
+		public static TimeSpan? FromResponse(HttpResponseMessage response, TimeProvider timeProvider)
 		{
 			var header = response.Headers.RetryAfter;
 
@@ -22,7 +22,7 @@ namespace DnsUpdater.Services
 
 			if (header.Date is { } date)
 			{
-				var delay = date - DateTimeOffset.UtcNow;
+				var delay = date - timeProvider.GetUtcNow();
 
 				return delay > TimeSpan.Zero ? delay : null;
 			}

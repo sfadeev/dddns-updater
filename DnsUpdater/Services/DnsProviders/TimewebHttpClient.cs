@@ -7,8 +7,10 @@ using DnsUpdater.Models;
 namespace DnsUpdater.Services.DnsProviders
 {
 	// https://timeweb.com/ru/docs/publichnyj-api-timeweb/metody-api-dlya-virtualnogo-hostinga/#poluchenie-resursnyh-zapisej-domena
-	public class TimewebHttpClient(ILogger<TimewebHttpClient> logger, IHttpClientFactory httpClientFactory)
+	public class TimewebHttpClient(ILogger<TimewebHttpClient> logger, IHttpClientFactory httpClientFactory,
+		TimeProvider? timeProvider = null)
 	{
+		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 		private static readonly JsonSerializerOptions JsonSerializerOptions = new()
 		{
 			DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -28,7 +30,7 @@ namespace DnsUpdater.Services.DnsProviders
 				}
 				else
 				{
-					throw new InvalidOperationException("Failed to get authorization token.\n" + result.Error);
+					throw new DnsProviderRequestException("Failed to get authorization token.\n" + result.Error, result.RetryAfter);
 				}
 			}
 		}
@@ -102,7 +104,7 @@ namespace DnsUpdater.Services.DnsProviders
 				return Result.CreateSuccessResult(result);
 			}
 
-			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response));
+			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response, _timeProvider));
 		}
 	}
 	

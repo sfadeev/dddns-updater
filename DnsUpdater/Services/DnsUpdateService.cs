@@ -1,6 +1,7 @@
 using System.Net;
 using DnsUpdater.Models;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace DnsUpdater.Services
 {
@@ -11,11 +12,12 @@ namespace DnsUpdater.Services
 	/// request an immediate check without losing events that arrive during a check.
 	/// </summary>
 	public sealed class DnsUpdateService(ILogger<DnsUpdateService> logger, IOptions<AppOptions> options,
-		DnsUpdateProcessor processor, BackoffPolicy backoffPolicy, TimeProvider timeProvider) : BackgroundService
+		DnsUpdateProcessor processor, BackoffPolicy backoffPolicy, TimeProvider timeProvider,
+		IConfiguration configuration) : BackgroundService
 	{
 		private sealed class ProviderState(DnsProviderSettings settings)
 		{
-			public DnsProviderSettings Settings { get; } = settings;
+			public DnsProviderSettings Settings { get; set; } = settings;
 
 			public DateTimeOffset NextAttemptAt { get; set; }
 
@@ -26,16 +28,25 @@ namespace DnsUpdater.Services
 			public bool WasFailing { get; set; }
 
 			public bool ImmediateRequested { get; set; }
+
+			public long ResetVersion { get; set; }
+
+			public long CheckStartedVersion { get; set; }
+
+			public bool Removed { get; set; }
+
+			public CancellationTokenSource? ActiveCheckCancellation { get; set; }
 		}
 
 		private readonly object _stateLock = new();
 		private List<ProviderState>? _states;
 		private TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		private int _configurationReloadPending;
 
 		public bool TriggerImmediateCheck(string reason)
 		{
 			var now = timeProvider.GetUtcNow();
-			TaskCompletionSource? previousSignal = null;
+			TaskCompletionSource? previousSignal;
 			List<(string Provider, int PreviousFailures, DateTimeOffset NextAttemptAt,
 				DateTimeOffset? RetryAfterUntil)> resets = [];
 
@@ -45,28 +56,26 @@ namespace DnsUpdater.Services
 				{
 					logger.LogDebug("DNS update trigger for {Reason} arrived before the scheduler started.",
 						reason);
-
-					previousSignal = SwapSignal();
 				}
 				else
 				{
-
 					foreach (var state in _states)
 					{
 						var previousFailures = state.ConsecutiveFailures;
 
 						state.ConsecutiveFailures = 0;
 						state.ImmediateRequested = true;
+						state.ResetVersion++;
 
 						resets.Add((state.Settings.Provider, previousFailures, GetEffectiveNext(state, now),
 							state.RetryAfterUntil));
 					}
-
-					previousSignal = SwapSignal();
 				}
+
+				previousSignal = SwapSignal();
 			}
 
-			previousSignal?.TrySetResult();
+			previousSignal.TrySetResult();
 
 			foreach (var reset in resets)
 			{
@@ -80,12 +89,7 @@ namespace DnsUpdater.Services
 
 		protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 		{
-			var states = processor.ReadDnsSettings()
-				// ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
-				.Where(x => x.Provider != null && x.Domains?.Length > 0)
-				.Select(settings => new ProviderState(settings))
-				.ToList();
-
+			var states = CreateStates(processor.ReadDnsSettings());
 			var startedAt = timeProvider.GetUtcNow();
 
 			foreach (var state in states)
@@ -101,9 +105,13 @@ namespace DnsUpdater.Services
 			if (states.Count == 0)
 			{
 				logger.LogInformation("No DNS providers are configured; DNS update scheduler is idle.");
-
-				return;
 			}
+
+			using var reloadRegistration = ChangeToken.OnChange(configuration.GetReloadToken, () =>
+			{
+				Interlocked.Exchange(ref _configurationReloadPending, 1);
+				Signal();
+			});
 
 			var inFlight = new Dictionary<ProviderState, Task<ProviderUpdateOutcome>>();
 
@@ -111,6 +119,11 @@ namespace DnsUpdater.Services
 			{
 				while (stoppingToken.IsCancellationRequested == false)
 				{
+					if (Interlocked.Exchange(ref _configurationReloadPending, 0) == 1)
+					{
+						states = ReconcileProviders(states);
+					}
+
 					ApplyCompletedChecks(inFlight, stoppingToken);
 
 					if (stoppingToken.IsCancellationRequested)
@@ -121,6 +134,7 @@ namespace DnsUpdater.Services
 					TimeSpan? waitDelay;
 					Task waitSignal;
 					List<ProviderState> due;
+					bool completedInFlight;
 
 					lock (_stateLock)
 					{
@@ -132,11 +146,13 @@ namespace DnsUpdater.Services
 							.ToList();
 
 						waitSignal = _signal.Task;
+						completedInFlight = inFlight.Values.Any(task => task.IsCompleted);
 
 						if (due.Count > 0)
 						{
 							foreach (var state in due)
 							{
+								state.CheckStartedVersion = state.ResetVersion;
 								state.ImmediateRequested = false;
 							}
 
@@ -156,6 +172,11 @@ namespace DnsUpdater.Services
 					if (due.Count > 0)
 					{
 						await StartDueChecksAsync(due, inFlight, stoppingToken);
+						continue;
+					}
+
+					if (completedInFlight)
+					{
 						continue;
 					}
 
@@ -193,8 +214,90 @@ namespace DnsUpdater.Services
 					{
 						logger.LogDebug(ex, "In-flight DNS provider check failed during shutdown.");
 					}
+
+					foreach (var state in inFlight.Keys)
+					{
+						state.ActiveCheckCancellation?.Cancel();
+						DisposeCheckCancellation(state);
+					}
 				}
 			}
+		}
+
+		private static List<ProviderState> CreateStates(IEnumerable<DnsProviderSettings> settings)
+		{
+			return settings
+				// ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+				.Where(x => x.Provider != null && x.Domains?.Length > 0)
+				.Select(item => new ProviderState(item))
+				.ToList();
+		}
+
+		private List<ProviderState> ReconcileProviders(List<ProviderState> current)
+		{
+			var freshSettings = CreateStates(processor.ReadDnsSettings());
+			var now = timeProvider.GetUtcNow();
+			var added = new List<string>();
+			var updated = new List<string>();
+			var removed = new List<ProviderState>();
+			List<ProviderState> next;
+
+			lock (_stateLock)
+			{
+				var matched = new HashSet<ProviderState>();
+
+				next = new List<ProviderState>();
+
+				foreach (var fresh in freshSettings)
+				{
+					var existing = current.FirstOrDefault(state => matched.Contains(state) == false
+						&& string.Equals(state.Settings.Provider, fresh.Settings.Provider,
+							StringComparison.Ordinal));
+
+					if (existing != null)
+					{
+						matched.Add(existing);
+						existing.Settings = fresh.Settings;
+						updated.Add(fresh.Settings.Provider);
+						next.Add(existing);
+					}
+					else
+					{
+						fresh.NextAttemptAt = now;
+						added.Add(fresh.Settings.Provider);
+						next.Add(fresh);
+					}
+				}
+
+				foreach (var state in current.Where(state => matched.Contains(state) == false))
+				{
+					state.Removed = true;
+					removed.Add(state);
+				}
+
+				_states = next;
+			}
+
+			foreach (var state in removed)
+			{
+				try
+				{
+					state.ActiveCheckCancellation?.Cancel();
+				}
+				catch (ObjectDisposedException)
+				{
+					// The check completed concurrently; there is nothing to cancel.
+				}
+			}
+
+			if (added.Count > 0 || updated.Count > 0 || removed.Count > 0)
+			{
+				logger.LogInformation(
+					"DNS provider configuration reloaded. Added {AddedProviders}, Updated {UpdatedProviders}, Removed {RemovedProviders}.",
+					added.ToArray(), updated.ToArray(), removed.Select(state => state.Settings.Provider).ToArray());
+			}
+
+			return next;
 		}
 
 		private void ApplyCompletedChecks(Dictionary<ProviderState, Task<ProviderUpdateOutcome>> inFlight,
@@ -204,7 +307,8 @@ namespace DnsUpdater.Services
 			{
 				inFlight.Remove(pair.Key);
 
-				ProviderUpdateOutcome outcome;
+				var state = pair.Key;
+				ProviderUpdateOutcome? outcome = null;
 
 				try
 				{
@@ -212,18 +316,44 @@ namespace DnsUpdater.Services
 				}
 				catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
 				{
+					DisposeCheckCancellation(state);
 					throw;
+				}
+				catch (OperationCanceledException) when (state.Removed)
+				{
+					// Removed provider checks are cancelled deliberately.
 				}
 				catch (Exception ex)
 				{
-					logger.LogError(ex, "DNS provider {Provider} check failed unexpectedly.",
-						pair.Key.Settings.Provider);
+					if (state.Removed == false)
+					{
+						logger.LogError(ex, "DNS provider {Provider} check failed unexpectedly.",
+							state.Settings.Provider);
 
-					outcome = new ProviderUpdateOutcome(false);
+						outcome = new ProviderUpdateOutcome(false);
+					}
 				}
 
-				ApplyOutcome(pair.Key, outcome, timeProvider.GetUtcNow());
+				DisposeCheckCancellation(state);
+
+				if (state.Removed)
+				{
+					logger.LogDebug("Discarded DNS check result for removed provider {Provider}.",
+						state.Settings.Provider);
+
+					continue;
+				}
+
+				ApplyOutcome(state, outcome!, timeProvider.GetUtcNow());
 			}
+		}
+
+		private static void DisposeCheckCancellation(ProviderState state)
+		{
+			var cancellation = state.ActiveCheckCancellation;
+
+			state.ActiveCheckCancellation = null;
+			cancellation?.Dispose();
 		}
 
 		private async Task StartDueChecksAsync(List<ProviderState> due,
@@ -253,16 +383,20 @@ namespace DnsUpdater.Services
 
 			foreach (var state in due)
 			{
-				var task = RunProviderCheckAsync(state, currentIp.Address!, stoppingToken);
+				var checkCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+
+				state.ActiveCheckCancellation = checkCancellation;
+
+				var task = RunProviderCheckAsync(state, currentIp.Address!, checkCancellation.Token);
 
 				inFlight[state] = task;
 			}
 		}
 
 		private Task<ProviderUpdateOutcome> RunProviderCheckAsync(ProviderState state, IPAddress currentIpAddress,
-			CancellationToken stoppingToken)
+			CancellationToken cancellationToken)
 		{
-			var task = processor.UpdateProviderAsync(currentIpAddress, state.Settings, stoppingToken);
+			var task = processor.UpdateProviderAsync(currentIpAddress, state.Settings, cancellationToken);
 
 			_ = task.ContinueWith(_ => Signal(), CancellationToken.None,
 				TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -279,17 +413,29 @@ namespace DnsUpdater.Services
 			bool immediateRequested;
 			bool wasRestricted;
 			bool wasFailing;
+			bool resetDuringCheck;
 
 			lock (_stateLock)
 			{
 				previousFailures = state.ConsecutiveFailures;
 				wasRestricted = state.RetryAfterUntil != null;
 				wasFailing = state.WasFailing;
+				resetDuringCheck = state.ResetVersion != state.CheckStartedVersion;
 
 				if (outcome.Success)
 				{
 					state.ConsecutiveFailures = 0;
 					state.WasFailing = false;
+					state.NextAttemptAt = now + backoffPolicy.RegularInterval;
+					state.RetryAfterUntil = NormalizeRetryAfter(outcome.RetryAfter, now);
+				}
+				else if (resetDuringCheck)
+				{
+					// A WAN IP change reset backoff while this check was running.
+					// Its failure belongs to the superseded sequence and must not
+					// turn the next failure into a second consecutive failure.
+					state.ConsecutiveFailures = 0;
+					state.WasFailing = true;
 					state.NextAttemptAt = now + backoffPolicy.RegularInterval;
 					state.RetryAfterUntil = NormalizeRetryAfter(outcome.RetryAfter, now);
 				}
@@ -331,9 +477,9 @@ namespace DnsUpdater.Services
 			}
 
 			logger.LogWarning(
-				"DNS provider {Provider} check failed for {FailedDomains}/{TotalDomains} domain(s). ConsecutiveFailures {ConsecutiveFailures}, RetryDelay {RetryDelay}, NextScheduledAttempt {NextScheduledAttempt}, RetryAfterUntil {RetryAfterUntil}, ImmediateRequested {ImmediateRequested}.",
+				"DNS provider {Provider} check failed for {FailedDomains}/{TotalDomains} domain(s). ConsecutiveFailures {ConsecutiveFailures}, RetryDelay {RetryDelay}, NextScheduledAttempt {NextScheduledAttempt}, RetryAfterUntil {RetryAfterUntil}, ImmediateRequested {ImmediateRequested}, ResetDuringCheck {ResetDuringCheck}.",
 				state.Settings.Provider, outcome.FailedDomains, outcome.TotalDomains, consecutiveFailures,
-				retryDelay, nextScheduledAttempt, retryAfterUntil, immediateRequested);
+				retryDelay, nextScheduledAttempt, retryAfterUntil, immediateRequested, resetDuringCheck);
 		}
 
 		private static DateTimeOffset? NormalizeRetryAfter(TimeSpan? retryAfter, DateTimeOffset now)
@@ -355,8 +501,8 @@ namespace DnsUpdater.Services
 
 		private TaskCompletionSource SwapSignal()
 		{
-			// Callers hold or acquire _stateLock for this short swap. The returned
-			// signal is completed after releasing the lock to keep continuations safe.
+			// Callers hold _stateLock for this short swap. The returned signal is
+			// completed after releasing the lock to keep continuations safe.
 			var previous = _signal;
 			_signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -377,28 +523,36 @@ namespace DnsUpdater.Services
 
 		private async Task WaitAsync(TimeSpan delay, Task signalTask, CancellationToken cancellationToken)
 		{
-			if (signalTask.IsCompleted)
+			while (delay > TimeSpan.Zero)
 			{
+				if (signalTask.IsCompleted)
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+
+					return;
+				}
+
+				var chunk = delay > TimeProviderDelay.MaxDelay ? TimeProviderDelay.MaxDelay : delay;
+
+				using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				var delayTask = Task.Delay(chunk, timeProvider, delayCancellation.Token);
+
+				var completed = await Task.WhenAny(signalTask, delayTask);
+
+				if (completed == delayTask)
+				{
+					await delayTask;
+				}
+				else
+				{
+					delayCancellation.Cancel();
+
+					return;
+				}
+
 				cancellationToken.ThrowIfCancellationRequested();
-
-				return;
+				delay -= chunk;
 			}
-
-			using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			var delayTask = Task.Delay(delay, timeProvider, delayCancellation.Token);
-
-			var completed = await Task.WhenAny(signalTask, delayTask);
-
-			if (completed == delayTask)
-			{
-				await delayTask;
-			}
-			else
-			{
-				delayCancellation.Cancel();
-			}
-
-			cancellationToken.ThrowIfCancellationRequested();
 		}
 
 		private static async Task WaitForSignalAsync(Task signalTask, CancellationToken cancellationToken)

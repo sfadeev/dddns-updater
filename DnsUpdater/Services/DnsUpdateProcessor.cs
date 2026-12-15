@@ -224,6 +224,13 @@ namespace DnsUpdater.Services
 									break;
 							}
 						}
+
+						if (retryAfter != null)
+						{
+							// A provider Retry-After restriction applies to the whole
+							// provider API, so do not issue further domain requests now.
+							break;
+						}
 					}
 					catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 					{
@@ -238,6 +245,11 @@ namespace DnsUpdater.Services
 
 						await ReportDomainFailure(settings, domain, currentIpAddress,
 							"Unexpected internal error while processing the domain.", cancellationToken);
+
+						if (retryAfter != null)
+						{
+							break;
+						}
 					}
 				}
 			}
@@ -270,12 +282,12 @@ namespace DnsUpdater.Services
 
 		private static TimeSpan? Max(TimeSpan? current, TimeSpan? candidate)
 		{
-			if (candidate == null)
+			if (candidate is not { } value || value <= TimeSpan.Zero)
 			{
 				return current;
 			}
 
-			return current == null || candidate > current ? candidate : current;
+			return current == null || value > current ? value : current;
 		}
 
 		private async Task ReportDomainFailure(DnsProviderSettings settings, string domain,

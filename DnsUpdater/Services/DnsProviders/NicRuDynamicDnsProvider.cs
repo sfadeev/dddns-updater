@@ -3,13 +3,14 @@ using DnsUpdater.Models;
 
 namespace DnsUpdater.Services.DnsProviders
 {
-	public class NicRuDynamicDnsProvider(ILogger<NicRuDynamicDnsProvider> logger, IHttpClientFactory httpClientFactory) : IDnsProvider
+	public class NicRuDynamicDnsProvider(ILogger<NicRuDynamicDnsProvider> logger, IHttpClientFactory httpClientFactory,
+		TimeProvider? timeProvider = null) : IDnsProvider
 	{
 		public async Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress, CancellationToken cancellationToken)
 		{
 			var httpClient = httpClientFactory.CreateClient();
 			
-			var client = new NicRuDynamicDnsHttpClient(logger, httpClient);
+			var client = new NicRuDynamicDnsHttpClient(logger, httpClient, timeProvider);
 				
 			var result = await client.UpdateAsync(settings, domain, ipAddress, cancellationToken);
 
@@ -18,8 +19,9 @@ namespace DnsUpdater.Services.DnsProviders
 	}
 
 	// https://www.nic.ru/help/dinamicheskij-dns-dlya-razrabotchikov_4391.html - Динамический DNS для разработчиков
-	public class NicRuDynamicDnsHttpClient(ILogger logger, HttpClient httpClient)
+	public class NicRuDynamicDnsHttpClient(ILogger logger, HttpClient httpClient, TimeProvider? timeProvider = null)
 	{
+		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 		public async Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress, CancellationToken cancellationToken)
 		{
 			var uriBuilder = new UriBuilder(Uri.UriSchemeHttps, "api.nic.ru")
@@ -50,7 +52,7 @@ namespace DnsUpdater.Services.DnsProviders
 				return Result.CreateSuccessResult();
 			}
 			
-			return Result.CreateErrorResult(content, RetryAfter.FromResponse(response));
+			return Result.CreateErrorResult(content, RetryAfter.FromResponse(response, _timeProvider));
 		}
 	}
 }

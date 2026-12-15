@@ -50,7 +50,7 @@ namespace DnsUpdater.Services
 				{
 					await BackupOnceAsync(stoppingToken);
 
-					await Task.Delay(options.Value.BackupInterval, timeProvider, stoppingToken);
+					await TimeProviderDelay.DelayAsync(options.Value.BackupInterval, timeProvider, stoppingToken);
 				}
 			}
 			catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

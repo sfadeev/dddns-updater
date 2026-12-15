@@ -19,8 +19,10 @@ namespace DnsUpdater.Services.DnsProviders
 		}
 	}
 
-	public class RegRuHttpClient(ILogger<RegRuHttpClient> logger, IHttpClientFactory httpClientFactory)
+	public class RegRuHttpClient(ILogger<RegRuHttpClient> logger, IHttpClientFactory httpClientFactory,
+		TimeProvider? timeProvider = null)
 	{
+		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 		private static readonly JsonSerializerOptions JsonSerializerOptions = new()
 		{
 			DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -85,7 +87,7 @@ namespace DnsUpdater.Services.DnsProviders
 				return Result.CreateSuccessResult(result);
 			}
 
-			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response));
+			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response, _timeProvider));
 		}
 	}
 

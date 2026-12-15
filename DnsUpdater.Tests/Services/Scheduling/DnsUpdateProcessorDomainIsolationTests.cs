@@ -111,7 +111,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 		}
 
 		[Test]
-		public async Task ProviderFailureAcrossAllDomains_IsReportedWithRetryAfter()
+		public async Task RetryAfterResult_StopsRemainingDomainRequests()
 		{
 			var retryAfter = TimeSpan.FromMinutes(15);
 			var provider = new ScriptedDnsProvider
@@ -130,9 +130,38 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			var outcome = await processor.UpdateProviderAsync(Current, settings, CancellationToken.None);
 
-			Assert.That(provider.Updates, Has.Count.EqualTo(2));
+			Assert.That(provider.Updates.Select(update => update.Domain),
+				Is.EqualTo(new[] { "one.test" }));
 			Assert.That(outcome.Success, Is.False);
-			Assert.That(outcome.FailedDomains, Is.EqualTo(2));
+			Assert.That(outcome.FailedDomains, Is.EqualTo(1));
+			Assert.That(outcome.TotalDomains, Is.EqualTo(2));
+			Assert.That(outcome.RetryAfter, Is.EqualTo(retryAfter));
+		}
+
+		[Test]
+		public async Task RetryAfterException_StopsRemainingDomainRequests()
+		{
+			var retryAfter = TimeSpan.FromMinutes(20);
+			var provider = new ScriptedDnsProvider
+			{
+				Handler = (_, _, _, _) => Task.FromException<Result>(
+					new DnsProviderRequestException("rate limited", retryAfter))
+			};
+			var storage = new FakeUpdateStorage();
+			var messages = new RecordingMessageSender();
+			var processor = CreateProcessor(provider, storage, messages);
+			var settings = new DnsProviderSettings
+			{
+				Provider = "fake",
+				Domains = ["one.test", "two.test"]
+			};
+
+			var outcome = await processor.UpdateProviderAsync(Current, settings, CancellationToken.None);
+
+			Assert.That(provider.Updates.Select(update => update.Domain),
+				Is.EqualTo(new[] { "one.test" }));
+			Assert.That(outcome.Success, Is.False);
+			Assert.That(outcome.FailedDomains, Is.EqualTo(1));
 			Assert.That(outcome.TotalDomains, Is.EqualTo(2));
 			Assert.That(outcome.RetryAfter, Is.EqualTo(retryAfter));
 		}

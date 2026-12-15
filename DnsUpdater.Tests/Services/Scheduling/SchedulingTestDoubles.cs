@@ -1,9 +1,35 @@
 using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
+using Microsoft.Extensions.Configuration;
 
 namespace DnsUpdater.Tests.Services.Scheduling
 {
+	public sealed class MutableConfigurationProvider(Dictionary<string, string?> values) : ConfigurationProvider
+	{
+		private Dictionary<string, string?> _values = new(values, StringComparer.OrdinalIgnoreCase);
+
+		public override void Load()
+		{
+			Data = new Dictionary<string, string?>(_values, StringComparer.OrdinalIgnoreCase);
+		}
+
+		public void Replace(Dictionary<string, string?> values)
+		{
+			_values = new Dictionary<string, string?>(values, StringComparer.OrdinalIgnoreCase);
+			Load();
+			OnReload();
+		}
+	}
+
+	public sealed class MutableConfigurationSource(MutableConfigurationProvider provider) : IConfigurationSource
+	{
+		public IConfigurationProvider Build(IConfigurationBuilder builder)
+		{
+			return provider;
+		}
+	}
+
 	public sealed class ScriptedDnsProvider : IDnsProvider
 	{
 		private readonly object _sync = new();

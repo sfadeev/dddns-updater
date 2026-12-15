@@ -1,4 +1,5 @@
 using System.Xml.Serialization;
+using DnsUpdater.Services;
 using DnsUpdater.Services.DnsProviders;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -38,6 +39,39 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 			Assert.That(result, Is.Not.Null);
 			Assert.That(result.Success, Is.True);
 			Assert.That(result.Data?.Data?.Zones?.Length, Is.AtLeast(1));
+		}
+
+		private sealed class StubHttpMessageHandler : HttpMessageHandler
+		{
+			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+				CancellationToken cancellationToken)
+			{
+				var response = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+
+				response.Headers.TryAddWithoutValidation("Retry-After", "240");
+
+				return Task.FromResult(response);
+			}
+		}
+
+		[Test]
+		public async Task AuthorizationFailure_PreservesRetryAfterRestriction()
+		{
+			var client = new NicRuHttpClient(NullLogger<NicRuDnsProvider>.Instance,
+				new HttpClient(new StubHttpMessageHandler()), TimeProvider.System);
+			var settings = new DnsProviderSettings
+			{
+				Provider = "nicru",
+				ClientId = "client-id",
+				ClientSecret = "client-secret",
+				Username = "user",
+				Password = "password"
+			};
+
+			var exception = await Assert.ThrowsAsync<DnsProviderRequestException>(
+				() => client.Zones(settings, CancellationToken.None));
+
+			Assert.That(exception.RetryAfter, Is.EqualTo(TimeSpan.FromSeconds(240)));
 		}
 
 		[Test]

@@ -7,14 +7,15 @@ namespace DnsUpdater.Services.DnsProviders
 {
 	// https://www.nic.ru/help/api-1390/ - api docs
 	// https://www.nic.ru/manager/oauth.cgi - app registration
-	public class NicRuDnsProvider(ILogger<NicRuDnsProvider> logger, IHttpClientFactory httpClientFactory) : IDnsProvider
+	public class NicRuDnsProvider(ILogger<NicRuDnsProvider> logger, IHttpClientFactory httpClientFactory,
+		TimeProvider? timeProvider = null) : IDnsProvider
 	{
 		public async Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress,
 			CancellationToken cancellationToken)
 		{
 			var httpClient = httpClientFactory.CreateClient();
 			
-			var client = new NicRuHttpClient(logger, httpClient);
+			var client = new NicRuHttpClient(logger, httpClient, timeProvider);
 				
 			var result = await client.Zones(settings, cancellationToken);
 
@@ -22,8 +23,9 @@ namespace DnsUpdater.Services.DnsProviders
 		}
 	}
 
-	public class NicRuHttpClient(ILogger logger, HttpClient httpClient)
+	public class NicRuHttpClient(ILogger logger, HttpClient httpClient, TimeProvider? timeProvider = null)
 	{
+		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 		private string? _token;
 
 		private async Task EnsureAuthorized(DnsProviderSettings settings, CancellationToken cancellationToken)
@@ -38,7 +40,7 @@ namespace DnsUpdater.Services.DnsProviders
 				}
 				else
 				{
-					throw new InvalidOperationException("Failed to get authorization token.\n" + result.Error);
+					throw new DnsProviderRequestException("Failed to get authorization token.\n" + result.Error, result.RetryAfter);
 				}
 			}
 		}
@@ -116,7 +118,7 @@ namespace DnsUpdater.Services.DnsProviders
 				return Result.CreateSuccessResult(result);
 			}
 
-			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response));
+			return Result.CreateErrorResult<TResult>(content, RetryAfter.FromResponse(response, _timeProvider));
 		}
 
 		private class AuthResponse

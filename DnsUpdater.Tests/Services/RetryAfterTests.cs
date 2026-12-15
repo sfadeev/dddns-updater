@@ -1,5 +1,6 @@
 using System.Net;
 using DnsUpdater.Services;
+using DnsUpdater.Tests.Services.Scheduling;
 
 namespace DnsUpdater.Tests.Services
 {
@@ -11,7 +12,8 @@ namespace DnsUpdater.Tests.Services
 			using var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
 			response.Headers.TryAddWithoutValidation("Retry-After", "120");
 
-			Assert.That(RetryAfter.FromResponse(response), Is.EqualTo(TimeSpan.FromSeconds(120)));
+			Assert.That(RetryAfter.FromResponse(response, TimeProvider.System),
+				Is.EqualTo(TimeSpan.FromSeconds(120)));
 		}
 
 		[Test]
@@ -23,27 +25,24 @@ namespace DnsUpdater.Tests.Services
 			using var zero = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
 			zero.Headers.TryAddWithoutValidation("Retry-After", "0");
 
-			Assert.That(RetryAfter.FromResponse(invalid), Is.Null);
-			Assert.That(RetryAfter.FromResponse(zero), Is.Null);
+			Assert.That(RetryAfter.FromResponse(invalid, TimeProvider.System), Is.Null);
+			Assert.That(RetryAfter.FromResponse(zero, TimeProvider.System), Is.Null);
 		}
 
 		[Test]
-		public void HttpDateHeader_IsConvertedToFutureDelayAndPastDatesAreIgnored()
+		public void HttpDateHeader_IsConvertedUsingProvidedClock()
 		{
+			var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+			var time = new ManualTimeProvider(now);
+
 			using var future = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-			future.Headers.TryAddWithoutValidation("Retry-After",
-				DateTimeOffset.UtcNow.AddSeconds(60).ToString("R"));
+			future.Headers.TryAddWithoutValidation("Retry-After", now.AddSeconds(60).ToString("R"));
 
 			using var past = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-			past.Headers.TryAddWithoutValidation("Retry-After",
-				DateTimeOffset.UtcNow.AddSeconds(-60).ToString("R"));
+			past.Headers.TryAddWithoutValidation("Retry-After", now.AddSeconds(-60).ToString("R"));
 
-			var futureDelay = RetryAfter.FromResponse(future);
-
-			Assert.That(futureDelay, Is.Not.Null);
-			Assert.That(futureDelay!.Value, Is.GreaterThan(TimeSpan.FromSeconds(30)));
-			Assert.That(futureDelay.Value, Is.LessThanOrEqualTo(TimeSpan.FromSeconds(60)));
-			Assert.That(RetryAfter.FromResponse(past), Is.Null);
+			Assert.That(RetryAfter.FromResponse(future, time), Is.EqualTo(TimeSpan.FromSeconds(60)));
+			Assert.That(RetryAfter.FromResponse(past, time), Is.Null);
 		}
 
 		[Test]

@@ -39,32 +39,35 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			public Dictionary<string, ScriptedDnsProvider> Providers { get; } = [];
 
+			public MutableConfigurationProvider ConfigurationProvider { get; }
+
 			public Harness((string Name, ScriptedDnsProvider Provider, string[]? Domains)[] providers,
-				Action<AppOptions>? configure = null, double jitterSample = 0.5)
+				Action<AppOptions>? configure = null, double jitterSample = 0.5,
+				IEnumerable<(string Name, ScriptedDnsProvider Provider)>? extraProviders = null)
 			{
 				Options = new AppOptions();
 				configure?.Invoke(Options);
 				IpProvider.Address = Public;
 				JitterSample = jitterSample;
 
-				var values = new Dictionary<string, string?>();
+				var values = BuildValues(providers);
 
-				for (var i = 0; i < providers.Length; i++)
+				foreach (var item in providers)
 				{
-					var item = providers[i];
-					var domains = item.Domains ?? ["example.test"];
-
 					Providers[item.Name] = item.Provider;
-					values[$"Providers:{i}:Provider"] = item.Name;
+				}
 
-					for (var d = 0; d < domains.Length; d++)
+				if (extraProviders != null)
+				{
+					foreach (var item in extraProviders)
 					{
-						values[$"Providers:{i}:Domains:{d}"] = domains[d];
+						Providers[item.Name] = item.Provider;
 					}
 				}
 
+				ConfigurationProvider = new MutableConfigurationProvider(values);
 				var configuration = new ConfigurationBuilder()
-					.AddInMemoryCollection(values)
+					.Add(new MutableConfigurationSource(ConfigurationProvider))
 					.Build();
 
 				var services = new ServiceCollection();
@@ -87,7 +90,35 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 				BackoffPolicy = new BackoffPolicy(options, () => jitterSample);
 				_service = new DnsUpdateService(NullLogger<DnsUpdateService>.Instance, options, processor,
-					BackoffPolicy, Time);
+					BackoffPolicy, Time, configuration);
+			}
+
+			private static Dictionary<string, string?> BuildValues(
+				(string Name, ScriptedDnsProvider Provider, string[]? Domains)[] providers)
+			{
+				var values = new Dictionary<string, string?>();
+
+				for (var i = 0; i < providers.Length; i++)
+				{
+					var item = providers[i];
+					var domains = item.Domains ?? ["example.test"];
+
+					values[$"Providers:{i}:Provider"] = item.Name;
+
+					for (var d = 0; d < domains.Length; d++)
+					{
+						values[$"Providers:{i}:Domains:{d}"] = domains[d];
+					}
+				}
+
+				return values;
+			}
+
+			public void ReloadProviders(params (string Name, string[]? Domains)[] providers)
+			{
+				ConfigurationProvider.Replace(BuildValues(providers
+					.Select(item => (item.Name, Providers[item.Name], item.Domains))
+					.ToArray()));
 			}
 
 			public Task StartAsync()
@@ -341,6 +372,149 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			Assert.That(healthy.Calls, Is.EqualTo(2));
 			Assert.That(restricted.Calls, Is.EqualTo(1));
+		}
+
+		[Test]
+		public async Task WanTrigger_DuringFailingInFlight_NextFailureUsesFirstBackoff()
+		{
+			var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			var calls = 0;
+			var provider = new ScriptedDnsProvider
+			{
+				Handler = async (_, _, _, cancellationToken) =>
+				{
+					if (Interlocked.Increment(ref calls) == 1)
+					{
+						await releaseFirst.Task.WaitAsync(cancellationToken);
+					}
+
+					return Result.CreateErrorResult("provider failure");
+				}
+			};
+			await using var harness = CreateHarness(provider);
+
+			await harness.StartAsync();
+			await provider.WaitForCallsAsync(1);
+
+			Assert.That(await harness.CreateTrigger().TriggerAsync(CancellationToken.None), Is.True);
+
+			releaseFirst.TrySetResult();
+			await provider.WaitForCallsAsync(2);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(provider.Calls, Is.EqualTo(2));
+			Assert.That(harness.Time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(10)));
+		}
+
+		[Test]
+		public async Task WanTrigger_DuringInFlightRetryAfterFailure_KeepsRestriction()
+		{
+			var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			var retryAfter = TimeSpan.FromHours(3);
+			var calls = 0;
+			var provider = new ScriptedDnsProvider
+			{
+				Handler = async (_, _, _, cancellationToken) =>
+				{
+					if (Interlocked.Increment(ref calls) == 1)
+					{
+						await releaseFirst.Task.WaitAsync(cancellationToken);
+					}
+
+					return Result.CreateErrorResult("rate limited", retryAfter);
+				}
+			};
+			await using var harness = CreateHarness(provider);
+
+			await harness.StartAsync();
+			await provider.WaitForCallsAsync(1);
+
+			Assert.That(await harness.CreateTrigger().TriggerAsync(CancellationToken.None), Is.True);
+
+			releaseFirst.TrySetResult();
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(provider.Calls, Is.EqualTo(1));
+			Assert.That(harness.Time.NextDelay, Is.EqualTo(retryAfter));
+		}
+
+		[Test]
+		public async Task LongRetryAfter_IsScheduledInTimerSafeChunks()
+		{
+			var retryAfter = TimeSpan.FromDays(60);
+			var provider = new ScriptedDnsProvider
+			{
+				Handler = (_, _, _, _) => Task.FromResult(Result.CreateErrorResult("rate limited", retryAfter))
+			};
+			await using var harness = CreateHarness(provider);
+
+			await harness.StartAsync();
+			await provider.WaitForCallsAsync(1);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			var firstChunk = harness.Time.NextDelay!.Value;
+
+			Assert.That(firstChunk, Is.LessThan(retryAfter));
+			Assert.That(firstChunk, Is.GreaterThan(TimeSpan.FromDays(49)));
+
+			harness.Time.Advance(firstChunk);
+			await harness.Time.WaitForActiveTimerAsync();
+			await Task.Delay(20);
+
+			Assert.That(provider.Calls, Is.EqualTo(1));
+
+			var remaining = harness.Time.NextDelay!.Value;
+
+			Assert.That(firstChunk + remaining, Is.EqualTo(retryAfter));
+
+			harness.Time.Advance(remaining);
+			await provider.WaitForCallsAsync(2);
+
+			Assert.That(provider.Calls, Is.EqualTo(2));
+		}
+
+		[Test]
+		public async Task ProviderConfigurationReload_UpdatesAddsAndRemovesProviders()
+		{
+			var first = new ScriptedDnsProvider();
+			var second = new ScriptedDnsProvider();
+			await using var harness = new Harness(
+				[("first", first, ["one.test"])],
+				extraProviders: [("second", second)]);
+
+			await harness.StartAsync();
+			await first.WaitForCallsAsync(1);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(second.Calls, Is.Zero);
+			Assert.That(first.Updates[0].Domain, Is.EqualTo("one.test"));
+
+			harness.ReloadProviders(("first", ["changed.test"]), ("second", ["two.test"]));
+
+			await second.WaitForCallsAsync(1);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(second.Updates[0].Domain, Is.EqualTo("two.test"));
+			Assert.That(first.Calls, Is.EqualTo(1));
+
+			harness.Time.Advance(TimeSpan.FromMinutes(5));
+			await first.WaitForCallsAsync(2);
+			await second.WaitForCallsAsync(2);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(first.Updates[1].Domain, Is.EqualTo("changed.test"));
+
+			var timerCreates = harness.Time.TimerCreateCount;
+
+			harness.ReloadProviders(("second", ["two.test"]));
+
+			await harness.Time.WaitForTimerCreatesAsync(timerCreates + 1);
+			harness.Time.Advance(TimeSpan.FromMinutes(5));
+			await second.WaitForCallsAsync(3);
+			await Task.Delay(20);
+
+			Assert.That(first.Calls, Is.EqualTo(2));
+			Assert.That(second.Calls, Is.EqualTo(3));
 		}
 
 		[Test]

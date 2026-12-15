@@ -5,8 +5,11 @@ using DnsUpdater.Models;
 namespace DnsUpdater.Services.DnsProviders
 {
 	// https://beget.com/en/kb/api/dns-administration-functions
-	public class BegetDnsProvider(ILogger<BegetDnsProvider> logger, IHttpClientFactory httpClientFactory) : IDnsProvider
+	public class BegetDnsProvider(ILogger<BegetDnsProvider> logger, IHttpClientFactory httpClientFactory,
+		TimeProvider? timeProvider = null) : IDnsProvider
 	{
+		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
 		public async Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress, CancellationToken cancellationToken)
 		{
 			var dataResult = await RequestApi(settings, "api/dns/getData", $@"{{""fqdn"":""{domain}""}}", cancellationToken);
@@ -88,7 +91,7 @@ namespace DnsUpdater.Services.DnsProviders
 			{
 				throw new DnsProviderRequestException(
 					$"Failed to request API method {method}: HTTP {(int)response.StatusCode} ({response.StatusCode}).",
-					RetryAfter.FromResponse(response));
+					RetryAfter.FromResponse(response, _timeProvider));
 			}
 
 			var content = await response.Content.ReadAsStringAsync(cancellationToken);
