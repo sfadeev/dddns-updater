@@ -518,6 +518,26 @@ namespace DnsUpdater.Tests.Services.Scheduling
 		}
 
 		[Test]
+		public async Task ProviderConfigurationReload_WhenStartupHadNoProviders_AddsProviderImmediately()
+		{
+			var provider = new ScriptedDnsProvider();
+			await using var harness = new Harness([], extraProviders: [("added", provider)]);
+
+			await harness.StartAsync();
+			await Task.Delay(20);
+
+			Assert.That(provider.Calls, Is.Zero);
+
+			harness.ReloadProviders(("added", ["new.test"]));
+
+			await provider.WaitForCallsAsync(1);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(provider.Updates[0].Domain, Is.EqualTo("new.test"));
+			Assert.That(harness.Time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(5)));
+		}
+
+		[Test]
 		public async Task Cancellation_StopsWaitingAndRunningChecksCleanly()
 		{
 			var provider = new ScriptedDnsProvider();

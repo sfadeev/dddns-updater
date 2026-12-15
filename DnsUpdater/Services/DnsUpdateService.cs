@@ -41,7 +41,7 @@ namespace DnsUpdater.Services
 		private readonly object _stateLock = new();
 		private List<ProviderState>? _states;
 		private TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-		private int _configurationReloadPending;
+		private long _configurationReloadVersion;
 
 		public bool TriggerImmediateCheck(string reason)
 		{
@@ -89,6 +89,19 @@ namespace DnsUpdater.Services
 
 		protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 		{
+			using var reloadRegistration = ChangeToken.OnChange(configuration.GetReloadToken,
+				OnConfigurationReloaded);
+
+			long handledReloadVersion;
+			long initialReloadVersion;
+
+			lock (_stateLock)
+			{
+				initialReloadVersion = _configurationReloadVersion;
+			}
+
+			handledReloadVersion = initialReloadVersion;
+
 			var states = CreateStates(processor.ReadDnsSettings());
 			var startedAt = timeProvider.GetUtcNow();
 
@@ -107,21 +120,25 @@ namespace DnsUpdater.Services
 				logger.LogInformation("No DNS providers are configured; DNS update scheduler is idle.");
 			}
 
-			using var reloadRegistration = ChangeToken.OnChange(configuration.GetReloadToken, () =>
-			{
-				Interlocked.Exchange(ref _configurationReloadPending, 1);
-				Signal();
-			});
-
 			var inFlight = new Dictionary<ProviderState, Task<ProviderUpdateOutcome>>();
 
 			try
 			{
 				while (stoppingToken.IsCancellationRequested == false)
 				{
-					if (Interlocked.Exchange(ref _configurationReloadPending, 0) == 1)
+					long reloadVersion;
+
+					lock (_stateLock)
+					{
+						reloadVersion = _configurationReloadVersion;
+					}
+
+					if (reloadVersion != handledReloadVersion)
 					{
 						states = ReconcileProviders(states);
+						handledReloadVersion = reloadVersion;
+
+						continue;
 					}
 
 					ApplyCompletedChecks(inFlight, stoppingToken);
@@ -135,38 +152,50 @@ namespace DnsUpdater.Services
 					Task waitSignal;
 					List<ProviderState> due;
 					bool completedInFlight;
+					bool reloadPending;
 
 					lock (_stateLock)
 					{
-						var now = timeProvider.GetUtcNow();
-
-						due = states
-							.Where(state => inFlight.ContainsKey(state) == false
-							                && GetEffectiveNext(state, now) <= now)
-							.ToList();
-
+						reloadPending = _configurationReloadVersion != handledReloadVersion;
 						waitSignal = _signal.Task;
-						completedInFlight = inFlight.Values.Any(task => task.IsCompleted);
+						due = [];
+						waitDelay = null;
+						completedInFlight = false;
 
-						if (due.Count > 0)
+						if (reloadPending == false)
 						{
-							foreach (var state in due)
+							var now = timeProvider.GetUtcNow();
+
+							due = states
+								.Where(state => inFlight.ContainsKey(state) == false
+								                && GetEffectiveNext(state, now) <= now)
+								.ToList();
+
+							completedInFlight = inFlight.Values.Any(task => task.IsCompleted);
+
+							if (due.Count > 0)
 							{
-								state.CheckStartedVersion = state.ResetVersion;
-								state.ImmediateRequested = false;
+								foreach (var state in due)
+								{
+									state.CheckStartedVersion = state.ResetVersion;
+									state.ImmediateRequested = false;
+								}
 							}
+							else
+							{
+								var candidates = states
+									.Where(state => inFlight.ContainsKey(state) == false)
+									.Select(state => GetEffectiveNext(state, now))
+									.ToArray();
 
-							waitDelay = null;
+								waitDelay = candidates.Length > 0 ? candidates.Min() - now : null;
+							}
 						}
-						else
-						{
-							var candidates = states
-								.Where(state => inFlight.ContainsKey(state) == false)
-								.Select(state => GetEffectiveNext(state, now))
-								.ToArray();
+					}
 
-							waitDelay = candidates.Length > 0 ? candidates.Min() - now : null;
-						}
+					if (reloadPending)
+					{
+						continue;
 					}
 
 					if (due.Count > 0)
@@ -222,6 +251,19 @@ namespace DnsUpdater.Services
 					}
 				}
 			}
+		}
+
+		private void OnConfigurationReloaded()
+		{
+			TaskCompletionSource previousSignal;
+
+			lock (_stateLock)
+			{
+				_configurationReloadVersion++;
+				previousSignal = SwapSignal();
+			}
+
+			previousSignal.TrySetResult();
 		}
 
 		private static List<ProviderState> CreateStates(IEnumerable<DnsProviderSettings> settings)
