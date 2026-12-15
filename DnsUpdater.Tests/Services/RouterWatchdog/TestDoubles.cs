@@ -309,9 +309,27 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		public IPAddress[] Addresses { get; set; } = [];
 
-		public Task<IPAddress[]> ResolveIpAddress(string hostNameOrAddress, CancellationToken cancellationToken)
+		public DnsResolutionResult? Result { get; set; }
+
+		public Func<CancellationToken, Task<DnsResolutionResult>>? Handler { get; set; }
+
+		public int Calls { get; private set; }
+
+		public Task<DnsResolutionResult> ResolveIpAddress(string hostNameOrAddress, CancellationToken cancellationToken)
 		{
-			return Task.FromResult(Addresses);
+			Calls++;
+
+			if (Handler != null)
+			{
+				return Handler(cancellationToken);
+			}
+
+			if (Result != null)
+			{
+				return Task.FromResult(Result);
+			}
+
+			return Task.FromResult(DnsAddressConsensus.Select([new DnsResolverAnswer("fake", Addresses, null)]));
 		}
 	}
 
@@ -321,14 +339,14 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-		public async Task<IPAddress[]> ResolveIpAddress(string hostNameOrAddress,
+		public async Task<DnsResolutionResult> ResolveIpAddress(string hostNameOrAddress,
 			CancellationToken cancellationToken)
 		{
 			Started.TrySetResult();
 
 			await Release.Task.WaitAsync(cancellationToken);
 
-			return [];
+			return DnsAddressConsensus.Select([new DnsResolverAnswer("fake", [], null)]);
 		}
 	}
 
@@ -349,10 +367,24 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		public List<(string Domain, IPAddress Address, string Provider, bool Success)> Records { get; } = [];
 
+		public List<(string Domain, IPAddress Address, string Provider, bool Success, string? Message)> Details { get; } = [];
+
+		public Exception? StoreException { get; set; }
+
+		public int StoreCalls { get; private set; }
+
 		public Task<DbUpdates> Store(string domain, IPAddress ip, string provider, bool success, string? message,
 			CancellationToken cancellationToken)
 		{
+			StoreCalls++;
+
+			if (StoreException != null)
+			{
+				throw StoreException;
+			}
+
 			Records.Add((domain, ip, provider, success));
+			Details.Add((domain, ip, provider, success, message));
 
 			return Task.FromResult(new DbUpdates());
 		}
@@ -370,8 +402,23 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 	public sealed class FakeHealthcheckService : IHealthcheckService
 	{
+		public int SuccessCalls { get; private set; }
+
+		public List<string> Logs { get; } = [];
+
+		public List<string> Failures { get; } = [];
+
+		public bool ThrowOnCancellation { get; set; }
+
 		public Task<bool> Success(CancellationToken cancellationToken = default)
 		{
+			if (ThrowOnCancellation)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+			}
+
+			SuccessCalls++;
+
 			return Task.FromResult(true);
 		}
 
@@ -382,11 +429,15 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		public Task<bool> Failure(string message, CancellationToken cancellationToken = default)
 		{
+			Failures.Add(message);
+
 			return Task.FromResult(true);
 		}
 
 		public Task<bool> Log(string message, CancellationToken cancellationToken = default)
 		{
+			Logs.Add(message);
+
 			return Task.FromResult(true);
 		}
 	}

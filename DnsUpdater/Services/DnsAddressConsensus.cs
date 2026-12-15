@@ -1,35 +1,59 @@
 using System.Net;
+using DnsUpdater.Models;
 
 namespace DnsUpdater.Services
 {
 	public static class DnsAddressConsensus
 	{
 		/// <summary>
-		/// Returns addresses only when every successful resolver returned the same
-		/// set. A disagreement (including one resolver returning no records) yields
-		/// an empty set so the caller can ask the provider API instead of trusting
-		/// a single stale cache.
+		/// Classifies resolver answers without changing the consensus rule:
+		/// successful answers must match exactly, failures are ignored, and a
+		/// single successful answer is accepted. The raw per-resolver answers are
+		/// preserved so callers can report why a decision was made.
 		/// </summary>
-		public static (bool AnySuccess, IPAddress[] Addresses) Select(IEnumerable<IPAddress[]?> answers)
+		public static DnsResolutionResult Select(IEnumerable<DnsResolverAnswer> answers)
 		{
-			var successful = answers
-				.Where(x => x != null)
-				.Select(x => x!
+			var allAnswers = answers.ToArray();
+
+			var successful = allAnswers
+				.Where(answer => answer.Succeeded)
+				.ToArray();
+
+			if (successful.Length == 0)
+			{
+				return new DnsResolutionResult
+				{
+					Status = DnsResolutionStatus.AllFailed,
+					Answers = allAnswers
+				};
+			}
+
+			var sets = successful
+				.Select(answer => answer.Addresses!
 					.Distinct()
 					.OrderBy(address => address.ToString(), StringComparer.Ordinal)
 					.ToArray())
 				.ToArray();
 
-			if (successful.Length == 0)
+			if (sets.All(set => set.Length == 0))
 			{
-				return (false, []);
+				return new DnsResolutionResult
+				{
+					Status = DnsResolutionStatus.NoAddresses,
+					Answers = allAnswers
+				};
 			}
 
-			var first = successful[0];
+			var first = sets[0];
 
-			var allEqual = successful.All(x => x.SequenceEqual(first));
+			var allEqual = sets.All(set => set.SequenceEqual(first));
 
-			return (true, allEqual ? first : []);
+			return new DnsResolutionResult
+			{
+				Status = allEqual ? DnsResolutionStatus.Agreed : DnsResolutionStatus.Disagreement,
+				Addresses = allEqual ? first : [],
+				Answers = allAnswers
+			};
 		}
 	}
 }

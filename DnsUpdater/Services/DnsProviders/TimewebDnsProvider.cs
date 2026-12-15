@@ -20,7 +20,7 @@ namespace DnsUpdater.Services.DnsProviders
 
 				if (Equals(ipAddress, recordAddress))
 				{
-					logger.LogInformation("Record A from API {recordValue} already contains current address {ipAddress}", recordA.Value, ipAddress);
+					logger.LogDebug("Record A from API {recordValue} already contains current address {ipAddress}", recordA.Value, ipAddress);
 			
 					return Result.CreateUpToDateResult(
 						$"Record A from API {recordA.Value} already contains current address {ipAddress} - DNS propagation in progress.");
@@ -33,7 +33,7 @@ namespace DnsUpdater.Services.DnsProviders
 				if (deleteResult.Success == false) return deleteResult.AsResult();
 			}
 			
-			logger.LogDebug("Adding A record {ipAddress} to DNS", ipAddress);
+			logger.LogDebug("Adding A record for {Domain} with {NewIp}.", domain, ipAddress);
 			
 			var addRecordA = new AddUserRecordRequest
 			{

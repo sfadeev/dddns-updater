@@ -27,10 +27,20 @@ namespace DnsUpdater.Services.DnsProviders
 			{
 				var ipsString = string.Join(", ", ips.Select(x => x.ToString()));
 
-				logger.LogInformation("Record A from API {ips} already contains current address {ipAddress}", ipsString, ipAddress);
+				logger.LogDebug("Record A from API {ips} already contains current address {ipAddress}", ipsString, ipAddress);
 			
 				return Result.CreateUpToDateResult(
 					$"Record A from API {ipsString} already contains current address {ipAddress} - DNS propagation in progress.");
+			}
+
+			if (ips.Count == 0)
+			{
+				logger.LogDebug("Creating A record for {Domain} with {NewIp}.", domain, ipAddress);
+			}
+			else
+			{
+				logger.LogDebug("Updating A record for {Domain} from {CurrentIps} to {NewIp}.",
+					domain, string.Join(", ", ips), ipAddress);
 			}
 
 			var priority = settings.ConfigurationSection?.GetValue<int?>("priority") ?? 10;

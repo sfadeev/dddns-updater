@@ -1,5 +1,6 @@
 using System.Net;
 using DnsClient;
+using DnsUpdater.Models;
 
 namespace DnsUpdater.Services
 {
@@ -26,7 +27,7 @@ namespace DnsUpdater.Services
 			Retries = 1
 		});
 		
-		public async Task<IPAddress[]> ResolveIpAddress(string hostNameOrAddress, CancellationToken cancellationToken)
+		public async Task<DnsResolutionResult> ResolveIpAddress(string hostNameOrAddress, CancellationToken cancellationToken)
 		{
 			var question = new DnsQuestion(hostNameOrAddress, QueryType.A);
 
@@ -36,26 +37,10 @@ namespace DnsUpdater.Services
 
 			var results = await Task.WhenAll(queries);
 
-			var consensus = DnsAddressConsensus.Select(results);
-
-			if (consensus.AnySuccess == false)
-			{
-				throw new InvalidOperationException($"No resolver returned an answer for {hostNameOrAddress}.");
-			}
-
-			if (consensus.Addresses.Length == 0)
-			{
-				logger.LogDebug("Resolvers did not agree on A records for {Host}; the provider API will be consulted.", hostNameOrAddress);
-			}
-			else
-			{
-				logger.LogDebug("Resolvers agreed on A records for {Host}: {Addresses}.", hostNameOrAddress, consensus.Addresses);
-			}
-
-			return consensus.Addresses;
+			return DnsAddressConsensus.Select(results);
 		}
 
-		private async Task<IPAddress[]?> Query(string source, DnsQueryAndServerOptions options,
+		private async Task<DnsResolverAnswer> Query(string source, DnsQueryAndServerOptions options,
 			DnsQuestion question, CancellationToken cancellationToken)
 		{
 			options.UseCache = false;
@@ -71,9 +56,10 @@ namespace DnsUpdater.Services
 					.Select(aRecord => aRecord.Address)
 					.ToArray();
 
-				logger.LogDebug("Resolver {Resolver} returned {Addresses} for {Host}.", source, addresses, question.QueryName);
+				logger.LogDebug("Resolver {Resolver} returned {Addresses} for {Host}.",
+					source, string.Join(", ", addresses), question.QueryName);
 
-				return addresses;
+				return new DnsResolverAnswer(source, addresses, null);
 			}
 			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 			{
@@ -83,7 +69,8 @@ namespace DnsUpdater.Services
 			{
 				logger.LogDebug(ex, "Failed to resolve {Host} via {Resolver} resolver.", question.QueryName, source);
 
-				return null;
+				return new DnsResolverAnswer(source, null,
+					$"{ex.GetType().Name}: {ExceptionUtils.BuildMessage(ex).Trim()}");
 			}
 		}
 	}
