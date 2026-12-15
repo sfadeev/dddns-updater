@@ -1,7 +1,6 @@
 using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
-using DnsUpdater.Services.Jobs;
 using DnsUpdater.Services.RouterWatchdog;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;

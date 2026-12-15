@@ -3,10 +3,8 @@ using DnsUpdater.Models;
 using DnsUpdater.Services;
 using DnsUpdater.Services.DnsProviders;
 using DnsUpdater.Services.IpProviders;
-using DnsUpdater.Services.Jobs;
 using DnsUpdater.Services.RouterWatchdog;
 using Microsoft.Extensions.Options;
-using Quartz;
 using Serilog;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
@@ -45,6 +43,13 @@ namespace DnsUpdater
 					.AddPersistentDataProtection(Path.Combine(builder.Environment.ContentRootPath, DataDirectoryPath));
 
 				builder.Services
+					.AddOptions<AppOptions>()
+					.ValidateOnStart();
+
+				builder.Services
+					.AddSingleton<IValidateOptions<AppOptions>, AppOptionsValidator>();
+
+				builder.Services
 					.AddOptions<RouterWatchdogOptions>()
 					.ValidateOnStart();
 
@@ -71,7 +76,11 @@ namespace DnsUpdater
 					.AddSingleton<IRouterWanStatusProvider>(services =>
 						services.GetRequiredService<RouterWanStatusProvider>())
 					.AddSingleton<RouterWanWriteCoordinator>()
-					.AddSingleton<IDnsUpdateTrigger, QuartzDnsUpdateTrigger>()
+					.AddSingleton<BackoffPolicy>()
+					.AddSingleton<DnsUpdateProcessor>()
+					.AddSingleton<DnsUpdateService>()
+					.AddSingleton<IDnsUpdateTrigger, DnsUpdateTrigger>()
+					.AddHostedService(services => services.GetRequiredService<DnsUpdateService>())
 					.AddSingleton<RouterWatchdog>()
 					.AddHostedService<RouterWatchdogHostedService>()
 					.AddSingleton<IIpResolver, DnsClientIpResolver>()
@@ -79,6 +88,8 @@ namespace DnsUpdater
 					.AddSingleton<IUpdateStorage, JsonUpdateStorage>()
 					.AddSingleton<IMessageSender, AppriseMessageSender>()
 					.AddSingleton<IHealthcheckService, HealthcheckIoService>()
+					.AddSingleton<BackupService>()
+					.AddHostedService(services => services.GetRequiredService<BackupService>())
 
 					// temp excluded - returns wrong ips
 					// .AddKeyedTransient<IIpProvider, IfconfigIpProvider>("ifconfig")
@@ -94,14 +105,7 @@ namespace DnsUpdater
 					// .AddKeyedTransient<IDnsProvider, RegRuDnsProvider>("regru").AddTransient<RegRuHttpClient>()
 					.AddKeyedTransient<IDnsProvider, TimewebDnsProvider>("timeweb").AddTransient<TimewebHttpClient>()
 					// .AddKeyedTransient<IDnsProvider, NicRuDnsProvider>("nicru")
-					
-					.AddQuartz(quartz =>
-					{
-						quartz
-							.AddJob<UpdateDnsJob>(logger, builder.Configuration)
-							.AddJob<BackupConfigJob>(logger, builder.Configuration);
-					})
-					.AddQuartzHostedService(q => q.WaitForJobsToComplete = true);
+					;
 				
 				builder.Services.AddControllersWithViews();
 

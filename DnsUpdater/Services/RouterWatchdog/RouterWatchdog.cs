@@ -35,6 +35,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 		private bool _initialized;
 
 		private RouterWanState _lastState = RouterWanState.Unknown;
+		private IPAddress? _lastPublicAddress;
 		private bool _cooldownNoticeSent;
 		private bool _hostKeyFailureNotified;
 		private int _reconnectReservation;
@@ -338,11 +339,26 @@ namespace DnsUpdater.Services.RouterWatchdog
 			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
 			await ResetReconnectStateAsync(cancellationToken);
 
+			var previousPublicAddress = _lastPublicAddress;
+			var publicAddressChanged = previousPublicAddress == null || previousPublicAddress.Equals(address) == false;
+
+			_lastPublicAddress = address;
+
 			if (previousState != RouterWanState.ConnectedPublic)
 			{
 				logger.LogInformation("Router reports public WAN IPv4 {Address}.", address);
 
 				await NotifyAsync(Messages.RouterPublicWanObtained(address), MessageType.Success, cancellationToken);
+
+				if (publicAddressChanged)
+				{
+					Interlocked.Exchange(ref _dnsUpdatePending, 1);
+				}
+			}
+			else if (publicAddressChanged)
+			{
+				logger.LogInformation("Router public WAN IPv4 changed from {PreviousAddress} to {Address}.",
+					previousPublicAddress, address);
 
 				Interlocked.Exchange(ref _dnsUpdatePending, 1);
 			}
@@ -501,7 +517,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 				await NotifyAsync(Messages.RouterReconnectSucceeded(address), MessageType.Success,
 					cancellationToken);
 
-				Interlocked.Exchange(ref _dnsUpdatePending, 1);
+				var publicAddressChanged = _lastPublicAddress == null || _lastPublicAddress.Equals(address) == false;
+
+				_lastPublicAddress = address;
+
+				if (publicAddressChanged)
+				{
+					Interlocked.Exchange(ref _dnsUpdatePending, 1);
+				}
 
 				_lastState = RouterWanState.ConnectedPublic;
 

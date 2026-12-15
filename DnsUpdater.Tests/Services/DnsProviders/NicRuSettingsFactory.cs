@@ -1,4 +1,4 @@
-using DnsUpdater.Services.Jobs;
+using DnsUpdater.Services;
 
 namespace DnsUpdater.Tests.Services.DnsProviders
 {

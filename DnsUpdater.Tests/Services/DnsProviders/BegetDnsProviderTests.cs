@@ -2,8 +2,8 @@ using System.Net;
 using System.Text.Json.Nodes;
 using System.Web;
 using DnsUpdater.Models;
+using DnsUpdater.Services;
 using DnsUpdater.Services.DnsProviders;
-using DnsUpdater.Services.Jobs;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -151,6 +151,33 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 			Assert.That(handler.Requests, Has.Count.EqualTo(1));
 		}
 
+		[Test]
+		public async Task UpdateAsync_WhenRateLimited_ExposesRetryAfter()
+		{
+			var handler = new DelegateHttpMessageHandler(_ =>
+			{
+				var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+
+				response.Headers.TryAddWithoutValidation("Retry-After", "90");
+
+				return response;
+			});
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings();
+
+			var exception = await Assert.ThrowsAsync<DnsProviderRequestException>(
+				() => provider.UpdateAsync(settings, "example.com", IPAddress.Parse("10.0.0.5"),
+					CancellationToken.None));
+
+			Assert.That(exception.RetryAfter, Is.EqualTo(TimeSpan.FromSeconds(90)));
+		}
+
+		private static BegetDnsProvider CreateProvider(HttpMessageHandler handler)
+		{
+			return new BegetDnsProvider(
+				NullLogger<BegetDnsProvider>.Instance, new StubHttpClientFactory(handler));
+		}
+
 		private static BegetDnsProvider CreateProvider(StubHttpMessageHandler handler)
 		{
 			return new BegetDnsProvider(
@@ -191,6 +218,16 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 		private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
 		{
 			public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+		}
+
+		private sealed class DelegateHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> respond)
+			: HttpMessageHandler
+		{
+			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+				CancellationToken cancellationToken)
+			{
+				return Task.FromResult(respond(request));
+			}
 		}
 
 		private sealed class StubHttpMessageHandler(params string[] responses) : HttpMessageHandler

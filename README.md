@@ -124,6 +124,19 @@ Common options in section `Settings`
 | `BackupFileNamePrefix` | `backup`              | Backup filename prefix                                |
 | `MaxUpdatesPerDomain`  | `10`                  | Max records in updates history stored for each domain |
 | `MaxBackups`           | `7`                   | Max backup files count                                |
+| `CheckInterval`        | `00:05:00`            | Regular DNS polling interval. Must be positive.       |
+| `MaxBackoff`           | `02:00:00`            | Maximum local failure backoff interval. Must be greater than or equal to `CheckInterval`. |
+| `BackoffMultiplier`    | `2`                   | Exponential backoff multiplier. Must be finite and greater than `1`. |
+| `BackupInterval`       | `00:30:00`            | Fixed interval between backup checks. Must be positive. |
+
+Scheduling defaults are built into the application and should not be duplicated in
+`appsettings.json`. Quartz cron scheduling has been removed: legacy
+`Quartz:UpdateDns` and `Quartz:BackupConfig` settings are ignored. Replace them
+with `CheckInterval` and `BackupInterval` in `Settings`. DNS polling and the
+initial backup check run immediately at startup; DNS failures back off
+exponentially per provider, WAN IP changes reset DNS backoff, and provider
+`Retry-After` headers remain authoritative. Failed backups retry at the next
+fixed backup interval.
 
 
 ### Router Watchdog
@@ -150,7 +163,7 @@ default.
 Policy values and provider-specific connection defaults can be omitted. The
 required authentication values depend on the router type: Iskratel uses
 `Username` and `Password`, Keenetic uses `ApiToken`. With
-`Enabled: false`, external IP discovery and the existing DNS schedule are
+`Enabled: false`, external IP discovery and regular DNS polling are
 unchanged. With `Enabled: true`, external IP
 providers are not queried, and DNS updates are suspended while the WAN IPv4
 address is nonpublic, unavailable, stale or a reconnection is in progress. A

@@ -1,7 +1,6 @@
 using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
-using DnsUpdater.Services.Jobs;
 using DnsUpdater.Services.RouterWatchdog;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,7 +9,7 @@ using Microsoft.Extensions.Options;
 
 namespace DnsUpdater.Tests.Services.RouterWatchdog
 {
-	public class UpdateDnsJobRouterWatchdogTests
+	public class DnsUpdateProcessorRouterWatchdogTests
 	{
 		private static readonly IPAddress Public = IPAddress.Parse("8.8.8.8");
 		private static readonly IPAddress NonPublic = IPAddress.Parse("100.127.131.212");
@@ -31,7 +30,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			public RouterWanWriteCoordinator WriteCoordinator { get; }
 
-			public UpdateDnsJob Job { get; }
+			public DnsUpdateProcessor Job { get; }
 
 			public Harness(RouterWatchdogOptions options, bool includeDnsProvider = true,
 				IIpResolver? resolver = null)
@@ -59,7 +58,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 				var keyedProvider = new KeyedServiceProvider<IDnsProvider>(serviceProvider);
 
-				Job = new UpdateDnsJob(NullLogger<UpdateDnsJob>.Instance, configuration, resolver ?? new FakeIpResolver(),
+				Job = new DnsUpdateProcessor(NullLogger<DnsUpdateProcessor>.Instance, configuration, resolver ?? new FakeIpResolver(),
 					IpProvider, keyedProvider, new FakeHealthcheckService(), Messages, Storage, Monitor,
 					WriteCoordinator);
 			}

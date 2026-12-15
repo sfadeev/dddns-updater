@@ -1,6 +1,5 @@
 using System.Net;
 using DnsUpdater.Models;
-using DnsUpdater.Services.Jobs;
 
 namespace DnsUpdater.Services.DnsProviders
 {
@@ -51,7 +50,7 @@ namespace DnsUpdater.Services.DnsProviders
 				return Result.CreateSuccessResult();
 			}
 			
-			return Result.CreateErrorResult(content);
+			return Result.CreateErrorResult(content, RetryAfter.FromResponse(response));
 		}
 	}
 }

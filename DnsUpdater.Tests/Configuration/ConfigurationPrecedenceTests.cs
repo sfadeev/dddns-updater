@@ -10,7 +10,7 @@ namespace DnsUpdater.Tests.Configuration
 		private const string EnvironmentPrefix = "DDDNS_PRECEDENCE_TEST_";
 		private const string ValueEnvironmentVariable = EnvironmentPrefix + "Value";
 		private const string ReconnectEnvironmentVariable = EnvironmentPrefix + "RouterWatchdog__ReconnectEnabled";
-		private const string QuartzEnvironmentVariable = "Quartz__UpdateDns";
+		private const string SettingsEnvironmentVariable = "Settings__BackupInterval";
 		private const string SerilogEnvironmentVariable = "Serilog__MinimumLevel__Default";
 
 		private string _directory = null!;
@@ -28,7 +28,7 @@ namespace DnsUpdater.Tests.Configuration
 		{
 			Environment.SetEnvironmentVariable(ValueEnvironmentVariable, null);
 			Environment.SetEnvironmentVariable(ReconnectEnvironmentVariable, null);
-			Environment.SetEnvironmentVariable(QuartzEnvironmentVariable, null);
+			Environment.SetEnvironmentVariable(SettingsEnvironmentVariable, null);
 			Environment.SetEnvironmentVariable(SerilogEnvironmentVariable, null);
 
 			if (Directory.Exists(_directory))
@@ -154,14 +154,14 @@ namespace DnsUpdater.Tests.Configuration
 		public void RealWebApplicationBuilder_DataSettingsOverrideBundledSettings()
 		{
 			WriteSettings(
-				"""{"Probe":"appsettings","Quartz":{"UpdateDns":"bundled"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
+				"""{"Probe":"appsettings","Settings":{"BackupInterval":"00:10:00"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
 				"""{"Probe":"appsettings-test"}""",
-				"""{"Probe":"data","Quartz":{"UpdateDns":"data"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
+				"""{"Probe":"data","Settings":{"BackupInterval":"00:30:00"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
 
 			var builder = CreateRealBuilder();
 
 			Assert.That(builder.Configuration["Probe"], Is.EqualTo("data"));
-			Assert.That(builder.Configuration["Quartz:UpdateDns"], Is.EqualTo("data"));
+			Assert.That(builder.Configuration["Settings:BackupInterval"], Is.EqualTo("00:30:00"));
 			Assert.That(builder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("data"));
 		}
 
@@ -169,22 +169,22 @@ namespace DnsUpdater.Tests.Configuration
 		public void RealWebApplicationBuilder_EnvironmentAndCommandLineOverrideDataSettings()
 		{
 			WriteSettings(
-				"""{"Quartz":{"UpdateDns":"bundled"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
-				"""{"Quartz":{"UpdateDns":"appsettings-test"}}""",
-				"""{"Quartz":{"UpdateDns":"data"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
+				"""{"Settings":{"BackupInterval":"00:10:00"},"Serilog":{"MinimumLevel":{"Default":"bundled"}}}""",
+				"""{"Settings":{"BackupInterval":"00:20:00"}}""",
+				"""{"Settings":{"BackupInterval":"00:30:00"},"Serilog":{"MinimumLevel":{"Default":"data"}}}""");
 
-			Environment.SetEnvironmentVariable(QuartzEnvironmentVariable, "environment");
+			Environment.SetEnvironmentVariable(SettingsEnvironmentVariable, "00:45:00");
 			Environment.SetEnvironmentVariable(SerilogEnvironmentVariable, "environment");
 
 			var environmentBuilder = CreateRealBuilder();
 
-			Assert.That(environmentBuilder.Configuration["Quartz:UpdateDns"], Is.EqualTo("environment"));
+			Assert.That(environmentBuilder.Configuration["Settings:BackupInterval"], Is.EqualTo("00:45:00"));
 			Assert.That(environmentBuilder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("environment"));
 
 			var commandLineBuilder = CreateRealBuilder(
-				["--Quartz:UpdateDns", "command-line", "--Serilog:MinimumLevel:Default", "command-line"]);
+				["--Settings:BackupInterval", "00:50:00", "--Serilog:MinimumLevel:Default", "command-line"]);
 
-			Assert.That(commandLineBuilder.Configuration["Quartz:UpdateDns"], Is.EqualTo("command-line"));
+			Assert.That(commandLineBuilder.Configuration["Settings:BackupInterval"], Is.EqualTo("00:50:00"));
 			Assert.That(commandLineBuilder.Configuration["Serilog:MinimumLevel:Default"], Is.EqualTo("command-line"));
 		}
 	}

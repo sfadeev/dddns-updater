@@ -22,20 +22,26 @@ namespace DnsUpdater.Models
 		public bool Success => Status == ResultStatus.Success;
 		
 		public string? Error { get; init; }
+
+		/// <summary>
+		/// Minimum retry delay supplied by a provider through a valid Retry-After
+		/// response header. <see langword="null"/> when no such restriction exists.
+		/// </summary>
+		public TimeSpan? RetryAfter { get; init; }
 		
 		public TData? Data { get; init; }
 
 		public Result AsResult()
 		{
-			return Result.Create(Status, Error);
+			return Result.Create(Status, Error, RetryAfter);
 		}
 	}
 
 	public class Result : Result<Result>
 	{
-		public static Result Create(ResultStatus status, string? message = null)
+		public static Result Create(ResultStatus status, string? message = null, TimeSpan? retryAfter = null)
 		{
-			return new Result { Status = status, Error = message };
+			return new Result { Status = status, Error = message, RetryAfter = retryAfter };
 		}
 
 		public static Result CreateSuccessResult()
@@ -43,9 +49,9 @@ namespace DnsUpdater.Models
 			return Create(ResultStatus.Success);
 		}
 		
-		public static Result CreateErrorResult(string? message = null)
+		public static Result CreateErrorResult(string? message = null, TimeSpan? retryAfter = null)
 		{
-			return Create(ResultStatus.Failure, message);
+			return Create(ResultStatus.Failure, message, retryAfter);
 		}
 
 		public static Result CreateUpToDateResult(string? message = null)
@@ -58,9 +64,9 @@ namespace DnsUpdater.Models
 			return new Result<TData> { Status = ResultStatus.Success, Data = data };
 		}
 		
-		public static Result<TData> CreateErrorResult<TData>(string? message = null)
+		public static Result<TData> CreateErrorResult<TData>(string? message = null, TimeSpan? retryAfter = null)
 		{
-			return new Result<TData> { Status = ResultStatus.Failure, Error = message };
+			return new Result<TData> { Status = ResultStatus.Failure, Error = message, RetryAfter = retryAfter };
 		}
 	}
 }

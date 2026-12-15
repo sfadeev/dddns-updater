@@ -1,45 +1,44 @@
 using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services.RouterWatchdog;
-using Quartz;
 
-namespace DnsUpdater.Services.Jobs
+namespace DnsUpdater.Services
 {
-	public class DnsProviderSettings
-	{
-		public required string Provider { get; init; }
-	
-		public string? Username { get; init; }
-	
-		public string? Password { get; init; }
-	
-		public string? ClientId { get; init; }
-	
-		public string? ClientSecret { get; init; }
-	
-		public string[]? Domains { get; init; }
+	public sealed record CurrentIpResult(bool Success, IPAddress? Address);
 
-		public IConfigurationSection? ConfigurationSection { get; set; }
-	}
+	public sealed record ProviderUpdateOutcome(bool Success, TimeSpan? RetryAfter = null,
+		int FailedDomains = 0, int TotalDomains = 0);
 
-	[DisallowConcurrentExecution]
-	public class UpdateDnsJob(ILogger<UpdateDnsJob> logger, IConfiguration configuration,
+	/// <summary>
+	/// Resolves the current public address and updates configured DNS providers.
+	/// The scheduler invokes provider updates independently; <see cref="ExecuteAsync"/>
+	/// preserves the single-shot behavior used by existing callers and tests.
+	/// </summary>
+	public class DnsUpdateProcessor(ILogger<DnsUpdateProcessor> logger, IConfiguration configuration,
 		IIpResolver ipResolver, IIpProvider ipProvider, KeyedServiceProvider<IDnsProvider> keyedDnsServiceProvider,
 		IHealthcheckService healthcheckService, IMessageSender messageSender, IUpdateStorage storage,
-		IRouterWanStatusProvider routerWanStatusProvider, RouterWanWriteCoordinator dnsWriteCoordinator) : IJob
+		IRouterWanStatusProvider routerWanStatusProvider, RouterWanWriteCoordinator dnsWriteCoordinator)
 	{
-		public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
-		{
-			await ExecuteAsync(cancellationToken);
-		}
-
 		public async Task ExecuteAsync(CancellationToken cancellationToken)
 		{
+			var currentIp = await ResolveCurrentIpAsync(cancellationToken);
+
+			if (currentIp.Success == false)
+			{
+				return;
+			}
+
+			var dnsSettings = ReadDnsSettings()
+				// ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+				.Where(x => x.Provider != null && x.Domains?.Length > 0)
+				.Select(x => UpdateProviderAsync(currentIp.Address!, x, cancellationToken));
+
+			await Task.WhenAll(dnsSettings);
+		}
+
+		public async Task<CurrentIpResult> ResolveCurrentIpAsync(CancellationToken cancellationToken)
+		{
 			await healthcheckService.Success(cancellationToken);
-
-			var dnsSettings = ReadDnsSettings();
-
-			IPAddress currentIpAddress;
 
 			if (routerWanStatusProvider.Enabled)
 			{
@@ -49,7 +48,7 @@ namespace DnsUpdater.Services.Jobs
 				{
 					logger.LogInformation("DNS update suspended because the router WAN status is stale.");
 
-					return;
+					return new CurrentIpResult(false, null);
 				}
 
 				if (snapshot.IsPublic == false || snapshot.Address == null)
@@ -59,51 +58,52 @@ namespace DnsUpdater.Services.Jobs
 						"(state: {State}, detail: {Detail}).",
 						snapshot.State, snapshot.Detail);
 
-					return;
+					return new CurrentIpResult(false, null);
 				}
 
 				// The router WAN address is the sole authoritative source while the
 				// watchdog is enabled. External IP providers are deliberately not
 				// queried, and there is no fallback when router monitoring fails.
-				currentIpAddress = snapshot.Address;
+				return new CurrentIpResult(true, snapshot.Address);
 			}
-			else
+
+			var currentIpAddressResult = await ipProvider.GetCurrentIpAddress(cancellationToken);
+
+			if (currentIpAddressResult.Success == false)
 			{
-				var currentIpAddressResult = await ipProvider.GetCurrentIpAddress(cancellationToken);
+				await messageSender.Send(Messages.CurrentIpError(currentIpAddressResult.Error), MessageType.Failure,
+					cancellationToken);
 
-				if (currentIpAddressResult.Success == false)
-				{
-					await messageSender.Send(Messages.CurrentIpError(currentIpAddressResult.Error), MessageType.Failure, cancellationToken);
-
-					return;
-				}
-
-				currentIpAddress = currentIpAddressResult.Data!;
-
-				if (currentIpAddress.IsNotGloballyReachableV4())
-				{
-					await messageSender.Send(Messages.PrivateIpWarning(currentIpAddress), MessageType.Warning, cancellationToken);
-
-					return;
-				}
+				return new CurrentIpResult(false, null);
 			}
 
-			var tasks = dnsSettings
-				// ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
-				.Where(x => x.Provider != null && x.Domains?.Length > 0)
-				.Select(x => Process(currentIpAddress, x, cancellationToken));
-				
-			await Task.WhenAll(tasks);
+			var currentIpAddress = currentIpAddressResult.Data!;
+
+			if (currentIpAddress.IsNotGloballyReachableV4())
+			{
+				await messageSender.Send(Messages.PrivateIpWarning(currentIpAddress), MessageType.Warning,
+					cancellationToken);
+
+				return new CurrentIpResult(false, null);
+			}
+
+			return new CurrentIpResult(true, currentIpAddress);
 		}
 
-		private async Task Process(IPAddress currentIpAddress, DnsProviderSettings settings, CancellationToken cancellationToken)
+		public async Task<ProviderUpdateOutcome> UpdateProviderAsync(IPAddress currentIpAddress,
+			DnsProviderSettings settings, CancellationToken cancellationToken)
 		{
 			logger.LogDebug("Processing provider {provider} for domain(s) {domains}", settings.Provider, settings.Domains);
+
+			var totalDomains = settings.Domains?.Length ?? 0;
+			var failedDomains = 0;
+			var providerSucceededDomains = 0;
+			TimeSpan? retryAfter = null;
 
 			try
 			{
 				var provider = keyedDnsServiceProvider.GetRequiredKeyedService(settings.Provider);
-				
+
 				foreach (var domain in settings.Domains!)
 				{
 					var failureReportStarted = false;
@@ -150,6 +150,7 @@ namespace DnsUpdater.Services.Jobs
 									domain, resolution.Status, ToLogAnswers(resolution));
 
 								failureReportStarted = true;
+								failedDomains++;
 
 								await ReportDomainFailure(settings, domain, currentIpAddress,
 									"DNS resolution failed: all resolvers returned an error.", cancellationToken);
@@ -177,9 +178,16 @@ namespace DnsUpdater.Services.Jobs
 
 							var result = write.Value!;
 
+							if (result.RetryAfter is { } domainRetryAfter)
+							{
+								retryAfter = Max(retryAfter, domainRetryAfter);
+							}
+
 							switch (result.Status)
 							{
 								case ResultStatus.Success:
+									providerSucceededDomains++;
+
 									logger.LogInformation(
 										"DNS record for {Domain} updated to {Ip} via {Provider}.",
 										domain, currentIpAddress, settings.Provider);
@@ -192,6 +200,8 @@ namespace DnsUpdater.Services.Jobs
 									break;
 
 								case ResultStatus.UpToDate:
+									providerSucceededDomains++;
+
 									// Provider API already has the current address while the
 									// resolver still returns an older one (DNS propagation or an
 									// inconsistent authoritative server). Nothing to change.
@@ -201,6 +211,7 @@ namespace DnsUpdater.Services.Jobs
 									break;
 
 								default:
+									failedDomains++;
 									logger.LogWarning(
 										"DNS record for {Domain} was not updated: {Error}",
 										domain, result.Error);
@@ -214,8 +225,15 @@ namespace DnsUpdater.Services.Jobs
 							}
 						}
 					}
+					catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+					{
+						throw;
+					}
 					catch (Exception ex) when (failureReportStarted == false)
 					{
+						failedDomains++;
+						retryAfter = Max(retryAfter, RetryAfter.FromException(ex));
+
 						logger.LogError(ex, "Failed to process {domain}", domain);
 
 						await ReportDomainFailure(settings, domain, currentIpAddress,
@@ -223,14 +241,41 @@ namespace DnsUpdater.Services.Jobs
 					}
 				}
 			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				throw;
+			}
 			catch (Exception ex)
 			{
+				retryAfter = Max(retryAfter, RetryAfter.FromException(ex));
+
 				logger.LogError(ex, "Failed to process provider {provider} for domain(s) {domains}\"", settings.Provider, settings.Domains);
 
 				await messageSender.Send(
 					Messages.FailedProcess(settings.Provider, "Unexpected internal error while processing the provider."),
 					MessageType.Failure, cancellationToken);
+
+				return new ProviderUpdateOutcome(false, retryAfter, Math.Max(failedDomains, totalDomains),
+					totalDomains);
 			}
+
+			// A successful provider API response keeps the provider healthy even if
+			// another domain failed, so one domain failure does not delay the rest.
+			// When every attempted domain failed (or no provider call succeeded while
+			// domains failed), the provider enters backoff.
+			var success = totalDomains == 0 || failedDomains == 0 || providerSucceededDomains > 0;
+
+			return new ProviderUpdateOutcome(success, retryAfter, failedDomains, totalDomains);
+		}
+
+		private static TimeSpan? Max(TimeSpan? current, TimeSpan? candidate)
+		{
+			if (candidate == null)
+			{
+				return current;
+			}
+
+			return current == null || candidate > current ? candidate : current;
 		}
 
 		private async Task ReportDomainFailure(DnsProviderSettings settings, string domain,
@@ -245,7 +290,7 @@ namespace DnsUpdater.Services.Jobs
 			await messageSender.Send(message, MessageType.Failure, cancellationToken);
 		}
 		
-		private DnsProviderSettings[] ReadDnsSettings()
+		public DnsProviderSettings[] ReadDnsSettings()
 		{
 			var result = new List<DnsProviderSettings>();
 		
@@ -271,6 +316,10 @@ namespace DnsUpdater.Services.Jobs
 			try
 			{
 				return await ipResolver.ResolveIpAddress(hostNameOrAddress, cancellationToken);
+			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				throw;
 			}
 			catch (Exception ex)
 			{

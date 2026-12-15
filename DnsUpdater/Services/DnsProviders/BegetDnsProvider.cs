@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using DnsUpdater.Models;
-using DnsUpdater.Services.Jobs;
 
 namespace DnsUpdater.Services.DnsProviders
 {
@@ -85,7 +84,12 @@ namespace DnsUpdater.Services.DnsProviders
 		
 			var response = await client.GetAsync(uriBuilder.Uri, cancellationToken);
 
-			response.EnsureSuccessStatusCode();
+			if (response.IsSuccessStatusCode == false)
+			{
+				throw new DnsProviderRequestException(
+					$"Failed to request API method {method}: HTTP {(int)response.StatusCode} ({response.StatusCode}).",
+					RetryAfter.FromResponse(response));
+			}
 
 			var content = await response.Content.ReadAsStringAsync(cancellationToken);
 
