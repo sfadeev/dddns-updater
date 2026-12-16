@@ -13,7 +13,7 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 	{
 		private const string GetDataSuccess =
 			"""
-			{"status":"success","answer":{"status":"success","result":{"is_under_control":true,"is_beget_dns":true,"is_subdomain":false,"fqdn":"example.com","records":{"A":[{"ttl":600,"address":"10.0.0.1"}],"MX":[{"ttl":300,"exchange":"mx1.beget.com.","preference":10}],"TXT":[],"DNS":[],"DNS_IP":[]},"set_type":1}}}
+			{"status":"success","answer":{"status":"success","result":{"is_under_control":true,"is_beget_dns":true,"is_subdomain":false,"fqdn":"example.com","records":{"A":[{"ttl":600,"address":"10.0.0.1"}],"MX":[{"ttl":300,"exchange":"mx1.beget.com.","preference":10}],"TXT":[{"ttl":300,"txtdata":"v=spf1 redirect=beget.com"}],"DNS":[{"value":"ns1.beget.com"},{"value":"ns2.beget.com"}],"DNS_IP":[{"value":""},{"value":""}]},"set_type":1}}}
 			""";
 
 		private const string ChangeRecordsSuccess =
@@ -85,6 +85,70 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				Assert.That(records["A"]![0]!["priority"]!.GetValue<int>(), Is.EqualTo(10));
 				Assert.That(records["A"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(300));
 				Assert.That(records["MX"]![0]!["exchange"]!.GetValue<string>(), Is.EqualTo("mx1.beget.com."));
+				Assert.That(records["TXT"]![0]!["txtdata"]!.GetValue<string>(), Is.EqualTo("v=spf1 redirect=beget.com"));
+				Assert.That(records.AsObject().ContainsKey("DNS"), Is.False);
+				Assert.That(records.AsObject().ContainsKey("DNS_IP"), Is.False);
+			});
+		}
+
+		[Test]
+		public async Task UpdateAsync_WithAaaaRecord_ShouldPreserveIt()
+		{
+			// arrange
+			var handler = new StubHttpMessageHandler(
+				"""
+				{"status":"success","answer":{"status":"success","result":{"fqdn":"example.com","records":{"A":[{"ttl":300,"address":"10.0.0.1"}],"AAAA":[{"ttl":300,"address":"2001:db8::1"}],"MX":[{"ttl":300,"exchange":"mx1.beget.com.","preference":10}],"TXT":[{"ttl":300,"txtdata":"v=spf1 redirect=beget.com"}],"DNS":[{"value":"ns1.beget.com"}],"DNS_IP":[{"value":""}]},"set_type":1}}}
+				""",
+				ChangeRecordsSuccess);
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings();
+
+			// act
+			var result = await provider.UpdateAsync(
+				settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None);
+
+			// assert
+			Assert.That(result.Success, Is.True);
+
+			var records = ReadInputData(handler.Requests[1])["records"]!;
+
+			Assert.Multiple(() =>
+			{
+				Assert.That(records["A"]![0]!["value"]!.GetValue<string>(), Is.EqualTo("10.0.0.5"));
+				Assert.That(records["AAAA"]![0]!["address"]!.GetValue<string>(), Is.EqualTo("2001:db8::1"));
+				Assert.That(records["MX"]![0]!["exchange"]!.GetValue<string>(), Is.EqualTo("mx1.beget.com."));
+				Assert.That(records["TXT"]![0]!["txtdata"]!.GetValue<string>(), Is.EqualTo("v=spf1 redirect=beget.com"));
+				Assert.That(records.AsObject().ContainsKey("DNS"), Is.False);
+				Assert.That(records.AsObject().ContainsKey("DNS_IP"), Is.False);
+			});
+		}
+
+		[TestCase("CAA", """[{"ttl":300,"flags":0,"tag":"issue","value":"letsencrypt.org"}]""")]
+		[TestCase("SRV", """[{"ttl":300,"priority":10,"weight":5,"port":443,"target":"example.com."}]""")]
+		public async Task UpdateAsync_WithUnsupportedRecordType_ShouldRefuseWithoutChangeRecords(
+			string recordType, string recordJson)
+		{
+			// arrange
+			var getData = """
+				{"status":"success","answer":{"status":"success","result":{"fqdn":"example.com","records":{"A":[{"ttl":300,"address":"10.0.0.1"}],"__RECORD_TYPE__":__RECORD_JSON__,"DNS":[],"DNS_IP":[]},"set_type":1}}}
+				"""
+				.Replace("__RECORD_TYPE__", recordType)
+				.Replace("__RECORD_JSON__", recordJson);
+			var handler = new StubHttpMessageHandler(getData);
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings();
+
+			// act
+			var result = await provider.UpdateAsync(
+				settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None);
+
+			// assert
+			Assert.Multiple(() =>
+			{
+				Assert.That(result.Success, Is.False);
+				Assert.That(result.Error, Does.Contain(recordType));
+				Assert.That(result.Error, Does.Contain("unsupported record types"));
+				Assert.That(handler.Requests, Has.Count.EqualTo(1));
 			});
 		}
 

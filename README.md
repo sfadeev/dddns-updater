@@ -296,6 +296,8 @@ Example configuration
 | `Password` | :white_check_mark: | Beget password                                |
 | `ttl`      |                    | TTL for `A` records in seconds (default `300`) |
 
+The provider reads the current record set with `dns/getData` and sends supported records back to `dns/changeRecords`, because Beget replaces the stored record set on update. `DNS` and `DNS_IP` are intentionally excluded from the request: sending Beget's nameserver list back causes `Child ns hostname not valid`. If `getData` contains record types that cannot be safely written back (for example `CAA` or `SRV`), the update is refused instead of silently dropping them. Beget may normalise TTLs for root `A`, `MX` and `TXT` records and ignore the requested TTL (observed change: `300` to `600` seconds).
+
 Links
 
 1. Beget API documentation (en) - https://beget.com/en/kb/api/dns-administration-functions

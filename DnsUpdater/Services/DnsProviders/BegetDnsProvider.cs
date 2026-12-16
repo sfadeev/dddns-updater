@@ -8,6 +8,11 @@ namespace DnsUpdater.Services.DnsProviders
 	public class BegetDnsProvider(ILogger<BegetDnsProvider> logger, IHttpClientFactory httpClientFactory,
 		TimeProvider? timeProvider = null) : IDnsProvider
 	{
+		private static readonly HashSet<string> PreservedRecordTypes = new(StringComparer.OrdinalIgnoreCase)
+		{
+			"A", "AAAA", "MX", "TXT", "NS", "CNAME"
+		};
+
 		private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
 		public async Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress, CancellationToken cancellationToken)
@@ -47,7 +52,33 @@ namespace DnsUpdater.Services.DnsProviders
 
 			var priority = settings.ConfigurationSection?.GetValue<int?>("priority") ?? 10;
 			var ttl = settings.ConfigurationSection?.GetValue<int?>("ttl") ?? 300;
-		
+
+			// getData returns Beget's nameserver configuration in DNS/DNS_IP.
+			// Passing it back to changeRecords fails with "Child ns hostname not valid".
+			records.Remove("DNS");
+			records.Remove("DNS_IP");
+
+			// changeRecords cannot safely round-trip some record types (notably CAA and SRV).
+			// Refuse the update instead of silently losing them.
+			var unsupportedRecordTypes = records
+				.Where(x => !PreservedRecordTypes.Contains(x.Key) && HasRecords(x.Value))
+				.Select(x => x.Key)
+				.ToList();
+
+			if (unsupportedRecordTypes.Count > 0)
+			{
+				return Result.CreateErrorResult(
+					$"Beget DNS records for {domain} contain unsupported record types: {string.Join(", ", unsupportedRecordTypes)}. Refusing to update A record to avoid losing them.");
+			}
+
+			foreach (var key in records
+				.Where(x => !PreservedRecordTypes.Contains(x.Key))
+				.Select(x => x.Key)
+				.ToList())
+			{
+				records.Remove(key);
+			}
+
 			records["A"] = new JsonArray(new JsonObject
 			{
 				["priority"] = priority,
@@ -145,5 +176,12 @@ namespace DnsUpdater.Services.DnsProviders
 
 			return value.TryGetValue<string>(out var text) ? text : value.ToJsonString();
 		}
+
+		private static bool HasRecords(JsonNode? node) => node switch
+		{
+			JsonArray array => array.Count > 0,
+			null => false,
+			_ => true
+		};
 	}
 }
