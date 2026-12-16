@@ -85,7 +85,10 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				Assert.That(records["A"]![0]!["priority"]!.GetValue<int>(), Is.EqualTo(10));
 				Assert.That(records["A"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(300));
 				Assert.That(records["MX"]![0]!["exchange"]!.GetValue<string>(), Is.EqualTo("mx1.beget.com."));
+				Assert.That(records["MX"]![0]!["preference"]!.GetValue<int>(), Is.EqualTo(10));
+				Assert.That(records["MX"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(300));
 				Assert.That(records["TXT"]![0]!["txtdata"]!.GetValue<string>(), Is.EqualTo("v=spf1 redirect=beget.com"));
+				Assert.That(records["TXT"]![0]!["ttl"]!.GetValue<int>(), Is.EqualTo(300));
 				Assert.That(records.AsObject().ContainsKey("DNS"), Is.False);
 				Assert.That(records.AsObject().ContainsKey("DNS_IP"), Is.False);
 			});
@@ -149,6 +152,64 @@ namespace DnsUpdater.Tests.Services.DnsProviders
 				Assert.That(result.Error, Does.Contain(recordType));
 				Assert.That(result.Error, Does.Contain("unsupported record types"));
 				Assert.That(handler.Requests, Has.Count.EqualTo(1));
+			});
+		}
+
+		[Test]
+		public async Task UpdateAsync_WithUnknownRecordType_ShouldRefuseWithoutChangeRecords()
+		{
+			// arrange
+			var handler = new StubHttpMessageHandler(
+				"""
+				{"status":"success","answer":{"status":"success","result":{"fqdn":"example.com","records":{"A":[{"ttl":300,"address":"10.0.0.1"}],"PTR":[{"ttl":300,"value":"host.example.net."}],"DNS":[],"DNS_IP":[]},"set_type":1}}}
+				""");
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings();
+
+			// act
+			var result = await provider.UpdateAsync(
+				settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None);
+
+			// assert
+			Assert.Multiple(() =>
+			{
+				Assert.That(result.Success, Is.False);
+				Assert.That(result.Error, Does.Contain("PTR"));
+				Assert.That(result.Error, Does.Contain("unsupported record types"));
+				Assert.That(handler.Requests, Has.Count.EqualTo(1));
+			});
+		}
+
+		[Test]
+		public async Task UpdateAsync_WithEmptyUnsupportedSections_ShouldRemoveThemAndSucceed()
+		{
+			// arrange
+			var handler = new StubHttpMessageHandler(
+				"""
+				{"status":"success","answer":{"status":"success","result":{"fqdn":"example.com","records":{"A":[{"ttl":300,"address":"10.0.0.1"}],"MX":[{"ttl":300,"exchange":"mx1.beget.com.","preference":10}],"TXT":[{"ttl":300,"txtdata":"v=spf1 redirect=beget.com"}],"CAA":[],"SRV":[],"DNS":[],"DNS_IP":[]},"set_type":1}}}
+				""",
+				ChangeRecordsSuccess);
+			var provider = CreateProvider(handler);
+			var settings = CreateSettings();
+
+			// act
+			var result = await provider.UpdateAsync(
+				settings, "example.com", IPAddress.Parse("10.0.0.5"), CancellationToken.None);
+
+			// assert
+			Assert.That(result.Success, Is.True);
+
+			var records = ReadInputData(handler.Requests[1])["records"]!;
+
+			Assert.Multiple(() =>
+			{
+				Assert.That(records["A"]![0]!["value"]!.GetValue<string>(), Is.EqualTo("10.0.0.5"));
+				Assert.That(records["MX"]![0]!["exchange"]!.GetValue<string>(), Is.EqualTo("mx1.beget.com."));
+				Assert.That(records["TXT"]![0]!["txtdata"]!.GetValue<string>(), Is.EqualTo("v=spf1 redirect=beget.com"));
+				Assert.That(records.AsObject().ContainsKey("CAA"), Is.False);
+				Assert.That(records.AsObject().ContainsKey("SRV"), Is.False);
+				Assert.That(records.AsObject().ContainsKey("DNS"), Is.False);
+				Assert.That(records.AsObject().ContainsKey("DNS_IP"), Is.False);
 			});
 		}
 
