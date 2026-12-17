@@ -190,9 +190,9 @@ namespace DnsUpdater.Services.RouterWatchdog
 		}
 
 		/// <summary>
-		/// Publishes the persisted policy counters for the web status section. This
+		/// Publishes the in-memory policy counters for the web status section. This
 		/// does not change DNS behavior; it only makes the current attempt and
-		/// cooldown values visible without exposing the state file.
+		/// cooldown values visible.
 		/// </summary>
 		public void ReportPolicy(int failedReconnectAttempts, DateTimeOffset? cooldownUntil)
 		{

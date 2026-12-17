@@ -59,14 +59,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 	/// the key in the watchdog state file (trust on first use).
 	/// </summary>
 	public sealed class IskratelSshSessionFactory(RouterConnectionSettings settings,
-		IRouterWatchdogStateStore stateStore, ILogger<IskratelSshSessionFactory> logger)
+		IRouterHostKeyStore hostKeyStore, ILogger<IskratelSshSessionFactory> logger)
 		: IRouterSshSessionFactory
 	{
 		private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
 		private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
 		private static readonly TimeSpan ChannelCloseTimeout = TimeSpan.FromSeconds(5);
 
-		private readonly RouterHostKeyTrust _hostKeyTrust = new(stateStore, logger);
+		private readonly RouterHostKeyTrust _hostKeyTrust = new(hostKeyStore, logger);
 
 		public async Task<IRouterSshSession> OpenAsync(CancellationToken cancellationToken)
 		{

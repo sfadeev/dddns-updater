@@ -24,16 +24,16 @@ namespace DnsUpdater.Services.RouterWatchdog
 	/// operation.
 	/// </summary>
 	public sealed class RouterWatchdog(ILogger<RouterWatchdog> logger, IOptions<RouterWatchdogOptions> options,
-		IRouterProviderFactory providerFactory, IRouterWatchdogStateStore stateStore,
-		RouterWanStatusProvider wanStatusProvider, IDnsUpdateTrigger dnsUpdateTrigger,
-		RouterWanWriteCoordinator dnsWriteCoordinator, IWatchdogClock clock)
+		IRouterProviderFactory providerFactory, RouterWanStatusProvider wanStatusProvider,
+		IDnsUpdateTrigger dnsUpdateTrigger, RouterWanWriteCoordinator dnsWriteCoordinator, IWatchdogClock clock)
 	{
 		private readonly AsyncLock _lock = new();
 
-		private RouterWatchdogState? _state;
 		private IRouterProvider? _provider;
 		private bool _initialized;
 
+		private int _failedReconnectAttempts;
+		private DateTimeOffset? _cooldownUntil;
 		private RouterWanState _lastState = RouterWanState.Unknown;
 		private IPAddress? _lastPublicAddress;
 		private bool _hostKeyFailureNotified;
@@ -45,8 +45,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 		/// <summary>
 		/// Performs one monitoring cycle. Calls are serialized, so overlapping
 		/// reconnection operations are impossible. A cancellation requested during a
-		/// router operation is propagated and the persisted attempt counter remains
-		/// conservative (the attempt may still consume the limit after restart).
+		/// router operation is propagated. Reconnection policy counters are kept in
+		/// memory only and start fresh for each application run.
 		/// </summary>
 		public async Task CheckOnceAsync(CancellationToken cancellationToken)
 		{
@@ -59,19 +59,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			using (await _lock.LockAsync(cancellationToken))
 			{
-				try
-				{
-					await EnsureInitializedAsync(cancellationToken);
-				}
-				catch (RouterWatchdogStateException ex)
-				{
-					logger.LogError(ex, "Router watchdog state is unavailable; monitoring is suspended.");
-
-					wanStatusProvider.Report(RouterWanState.Unknown, null, clock.UtcNow,
-						"Router watchdog state is unavailable; reconnection is blocked.");
-
-					return;
-				}
+				EnsureInitialized();
 
 				await CheckCoreAsync(cancellationToken);
 				await FlushPendingDnsUpdateAsync(cancellationToken);
@@ -143,18 +131,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				return ManualReconnectStartResult.Started;
 			}
-			catch (RouterWatchdogStateException ex)
-			{
-				logger.LogError(ex, "Manual router WAN reconnection is blocked by unavailable watchdog state.");
-
-				wanStatusProvider.Report(previousSnapshot.State, previousSnapshot.Address,
-					previousSnapshot.ObservedAt, "Manual WAN reconnection blocked: " + Sanitize(ex.Message),
-					previousSnapshot.RouterUptime, previousSnapshot.SessionId,
-					previousSnapshot.ConnectionUptime);
-				wanStatusProvider.ReportReconnectOutcome("Blocked — watchdog state unavailable.");
-
-				return ManualReconnectStartResult.Started;
-			}
 			finally
 			{
 				ReleaseReconnectReservation();
@@ -187,13 +163,13 @@ namespace DnsUpdater.Services.RouterWatchdog
 		{
 			using (await _lock.LockAsync(cancellationToken))
 			{
-				await EnsureInitializedAsync(cancellationToken);
+				EnsureInitialized();
 				await AttemptReconnectAsync(previousSnapshot, false, cancellationToken);
 				await FlushPendingDnsUpdateAsync(cancellationToken);
 			}
 		}
 
-		private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
+		private void EnsureInitialized()
 		{
 			if (_initialized)
 			{
@@ -201,9 +177,10 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 
 			_provider = providerFactory.Create(Options);
-			_state = await stateStore.LoadAsync(cancellationToken);
+			_failedReconnectAttempts = 0;
+			_cooldownUntil = null;
 
-			wanStatusProvider.ReportPolicy(_state.FailedReconnectAttempts, _state.CooldownUntil);
+			wanStatusProvider.ReportPolicy(_failedReconnectAttempts, _cooldownUntil);
 
 			_initialized = true;
 
@@ -219,7 +196,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			var previousState = _lastState;
 			var now = clock.UtcNow;
 
-			await ExpireCooldownAsync(now, cancellationToken);
+			ExpireCooldown(now);
 
 			Result<WanStatus> result;
 
@@ -256,7 +233,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 				}
 				else
 				{
-					await HandlePublicAsync(previousState, now, status, cancellationToken);
+					HandlePublic(previousState, now, status);
 				}
 
 				return;
@@ -316,8 +293,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			_lastState = state;
 		}
 
-		private async Task HandlePublicAsync(RouterWanState previousState, DateTimeOffset now, WanStatus status,
-			CancellationToken cancellationToken)
+		private void HandlePublic(RouterWanState previousState, DateTimeOffset now, WanStatus status)
 		{
 			var address = status.LocalAddress!;
 
@@ -325,7 +301,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 				status.SessionId, status.ConnectionUptime);
 
 			ReportCommunicationRestored(previousState);
-			await ResetReconnectStateAsync(cancellationToken);
+			ResetReconnectState();
 
 			var previousPublicAddress = _lastPublicAddress;
 			var publicAddressChanged = previousPublicAddress == null || previousPublicAddress.Equals(address) == false;
@@ -379,14 +355,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 			if (IsInCooldown(now))
 			{
 				logger.LogDebug("Reconnection skipped because cooldown is active until {CooldownUntil}.",
-					_state!.CooldownUntil);
+					_cooldownUntil);
 
 				return;
 			}
 
-			if (_state!.FailedReconnectAttempts >= Options.MaxReconnectAttempts)
+			if (_failedReconnectAttempts >= Options.MaxReconnectAttempts)
 			{
-				await EnterCooldownAsync(now, cancellationToken);
+				EnterCooldown(now);
 
 				return;
 			}
@@ -413,9 +389,9 @@ namespace DnsUpdater.Services.RouterWatchdog
 		{
 			if (countAutomaticAttempt)
 			{
-				// Persist the attempt before sending the command. A crash or restart
-				// in the middle of a reboot must not erase the attempt from the limit.
-				await IncrementFailedAttemptAsync(cancellationToken);
+				// Count the attempt before sending the command. The counter is
+				// intentionally in-memory only and resets when the application restarts.
+				IncrementFailedAttempt();
 			}
 
 			var timeout = TimeSpan.FromSeconds(providerFactory.ResolveReconnectTimeoutSeconds(Options));
@@ -436,7 +412,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			if (countAutomaticAttempt)
 			{
 				logger.LogWarning("Initiating router WAN reconnection (attempt {Attempt}/{MaxAttempts}).",
-					_state!.FailedReconnectAttempts, Options.MaxReconnectAttempts);
+					_failedReconnectAttempts, Options.MaxReconnectAttempts);
 			}
 			else
 			{
@@ -469,8 +445,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			if (reconnectResult.Success == false)
 			{
-				await HandleFailedReconnectAsync(previousSnapshot, reconnectResult.Error, countAutomaticAttempt,
-					cancellationToken);
+				HandleFailedReconnect(previousSnapshot, reconnectResult.Error, countAutomaticAttempt);
 
 				return;
 			}
@@ -489,7 +464,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				if (countAutomaticAttempt)
 				{
-					await ResetReconnectStateAsync(cancellationToken);
+					ResetReconnectState();
 				}
 
 				logger.LogInformation("Router WAN reconnection succeeded; public IPv4 {Address}.", address);
@@ -536,14 +511,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			if (countAutomaticAttempt)
 			{
-				await HandleUnsuccessfulAttemptAsync(verifiedAt, cancellationToken);
+				HandleUnsuccessfulAttempt(verifiedAt);
 			}
 
 			_lastState = finalState;
 		}
 
-		private async Task HandleFailedReconnectAsync(RouterWanSnapshot previousSnapshot, string? error,
-			bool countAutomaticAttempt, CancellationToken cancellationToken)
+		private void HandleFailedReconnect(RouterWanSnapshot previousSnapshot, string? error,
+			bool countAutomaticAttempt)
 		{
 			var outcomeUncertain = error?.Contains(RouterCommunicationErrors.ReconnectOutcomeUncertain,
 				StringComparison.OrdinalIgnoreCase) == true;
@@ -569,7 +544,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			if (countAutomaticAttempt)
 			{
-				await HandleUnsuccessfulAttemptAsync(clock.UtcNow, cancellationToken);
+				HandleUnsuccessfulAttempt(clock.UtcNow);
 			}
 
 			_lastState = restoreState;
@@ -728,81 +703,65 @@ namespace DnsUpdater.Services.RouterWatchdog
 			       && currentConnectionUptime < connectionUptime;
 		}
 
-		private async Task HandleUnsuccessfulAttemptAsync(DateTimeOffset now, CancellationToken cancellationToken)
+		private void HandleUnsuccessfulAttempt(DateTimeOffset now)
 		{
-			if (_state!.FailedReconnectAttempts >= Options.MaxReconnectAttempts)
+			if (_failedReconnectAttempts >= Options.MaxReconnectAttempts)
 			{
-				await EnterCooldownAsync(now, cancellationToken);
+				EnterCooldown(now);
 			}
 		}
 
-		private async Task EnterCooldownAsync(DateTimeOffset now, CancellationToken cancellationToken)
+		private void EnterCooldown(DateTimeOffset now)
 		{
-			var cooldownUntil = now.AddSeconds(Options.ReconnectCooldownSeconds);
+			_cooldownUntil = now.AddSeconds(Options.ReconnectCooldownSeconds);
 
-			_state!.CooldownUntil = cooldownUntil;
-
-			await SavePolicyAsync(cancellationToken);
+			wanStatusProvider.ReportPolicy(_failedReconnectAttempts, _cooldownUntil);
 
 			logger.LogWarning(
 				"Router WAN reconnection limit reached after {Attempts} attempt(s); cooldown until {CooldownUntil}.",
-				_state.FailedReconnectAttempts, cooldownUntil);
+				_failedReconnectAttempts, _cooldownUntil);
 		}
 
-		private async Task ExpireCooldownAsync(DateTimeOffset now, CancellationToken cancellationToken)
+		private void ExpireCooldown(DateTimeOffset now)
 		{
-			if (_state!.CooldownUntil is not { } cooldownUntil || now < cooldownUntil)
+			if (_cooldownUntil is not { } cooldownUntil || now < cooldownUntil)
 			{
 				return;
 			}
 
-			_state.CooldownUntil = null;
-			_state.FailedReconnectAttempts = 0;
+			_cooldownUntil = null;
+			_failedReconnectAttempts = 0;
 
-			await SavePolicyAsync(cancellationToken);
+			wanStatusProvider.ReportPolicy(_failedReconnectAttempts, _cooldownUntil);
 
 			logger.LogInformation("Router WAN reconnection cooldown completed; another bounded attempt sequence is allowed.");
 		}
 
-		private async Task ResetReconnectStateAsync(CancellationToken cancellationToken)
+		private void ResetReconnectState()
 		{
-			if (_state!.FailedReconnectAttempts == 0 && _state.CooldownUntil == null)
+			if (_failedReconnectAttempts == 0 && _cooldownUntil == null)
 			{
 				return;
 			}
 
-			_state.FailedReconnectAttempts = 0;
-			_state.CooldownUntil = null;
+			_failedReconnectAttempts = 0;
+			_cooldownUntil = null;
 
-			await SavePolicyAsync(cancellationToken);
+			wanStatusProvider.ReportPolicy(_failedReconnectAttempts, _cooldownUntil);
 
 			logger.LogInformation("Router WAN reconnection counters reset after a public WAN IPv4 address was confirmed.");
 		}
 
 		private bool IsInCooldown(DateTimeOffset now)
 		{
-			return _state!.CooldownUntil is { } cooldownUntil && now < cooldownUntil;
+			return _cooldownUntil is { } cooldownUntil && now < cooldownUntil;
 		}
 
-		private async Task IncrementFailedAttemptAsync(CancellationToken cancellationToken)
+		private void IncrementFailedAttempt()
 		{
-			var nextAttempt = _state!.FailedReconnectAttempts + 1;
+			_failedReconnectAttempts++;
 
-			// Write first, then update memory. If persistence fails, the in-memory
-			// counter is unchanged and no reconnect command is sent.
-			await stateStore.SavePolicyAsync(nextAttempt, _state.CooldownUntil, cancellationToken);
-
-			_state.FailedReconnectAttempts = nextAttempt;
-
-			wanStatusProvider.ReportPolicy(nextAttempt, _state.CooldownUntil);
-		}
-
-		private Task SavePolicyAsync(CancellationToken cancellationToken)
-		{
-			wanStatusProvider.ReportPolicy(_state!.FailedReconnectAttempts, _state.CooldownUntil);
-
-			return stateStore.SavePolicyAsync(_state.FailedReconnectAttempts, _state.CooldownUntil,
-				cancellationToken);
+			wanStatusProvider.ReportPolicy(_failedReconnectAttempts, _cooldownUntil);
 		}
 
 		private bool TryReserveReconnect()

@@ -51,8 +51,8 @@ namespace DnsUpdater.Models
 		/// <summary>
 		/// Waiting period after <see cref="MaxReconnectAttempts"/> is reached, in
 		/// seconds. Monitoring continues during cooldown, but no reconnection is
-		/// initiated. The counter and cooldown are persisted across application
-		/// restarts. Default: 3600.
+		/// initiated. The counter and cooldown are kept in memory and reset when the
+		/// application restarts. Default: 3600.
 		/// </summary>
 		public int ReconnectCooldownSeconds { get; set; } = 3600;
 
@@ -100,16 +100,14 @@ namespace DnsUpdater.Models
 		/// <summary>
 		/// Authentication password. Required by the Iskratel provider. Can be
 		/// supplied through an environment variable, for example
-		/// <c>RouterWatchdog__Router__Password</c>. The value is never logged or
-		/// included in notifications.
+		/// <c>RouterWatchdog__Router__Password</c>. The value is never logged.
 		/// </summary>
 		public string? Password { get; set; }
 
 		/// <summary>
 		/// RCI API access token. Required by the Keenetic provider. Can be supplied
 		/// through an environment variable, for example
-		/// <c>RouterWatchdog__Router__ApiToken</c>. The value is never logged or
-		/// included in notifications.
+		/// <c>RouterWatchdog__Router__ApiToken</c>. The value is never logged.
 		/// </summary>
 		public string? ApiToken { get; set; }
 

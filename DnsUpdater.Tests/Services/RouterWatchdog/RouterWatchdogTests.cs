@@ -136,10 +136,9 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			};
 			var clock = new TestWatchdogClock();
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
-			var stateStore = new InMemoryRouterWatchdogStateStore();
 			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var trigger = new RecordingDnsUpdateTrigger();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore,
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock,
 				logger: logger, trigger: trigger, monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
@@ -149,7 +148,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(monitor.TryGetPublicAddress(out var address), Is.True);
 			Assert.That(address, Is.EqualTo(Public));
 			Assert.That(trigger.Calls, Is.EqualTo(1));
-			Assert.That((await stateStore.LoadAsync(CancellationToken.None)).FailedReconnectAttempts, Is.Zero);
+			Assert.That(monitor.FailedReconnectAttempts, Is.Zero);
+			Assert.That(monitor.CooldownUntil, Is.Null);
 			Assert.That(logger.Entries.Any(x =>
 				x.Level == LogLevel.Information && x.Message.Contains("reconnection succeeded")), Is.True);
 		}
@@ -227,19 +227,18 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			{
 				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
 			};
-			var stateStore = new InMemoryRouterWatchdogStateStore();
+			var clock = new TestWatchdogClock();
+			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
 			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: stateStore, logger: logger);
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock,
+				logger: logger, monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 			await watchdog.CheckOnceAsync(CancellationToken.None);
-
-			var state = await stateStore.LoadAsync(CancellationToken.None);
 
 			Assert.That(provider.ReconnectCalls, Is.EqualTo(2));
-			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(2));
-			Assert.That(state.CooldownUntil, Is.Not.Null);
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(2));
+			Assert.That(monitor.CooldownUntil, Is.Not.Null);
 			var cooldownWarning = logger.Entries.Single(x =>
 				x.Level == LogLevel.Warning && x.Message.Contains("limit reached"));
 			Assert.That(cooldownWarning.Message, Does.Contain("cooldown until"));
@@ -254,9 +253,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
 			};
 			var clock = new TestWatchdogClock();
-			var stateStore = new InMemoryRouterWatchdogStateStore();
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore,
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock,
 				monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
@@ -282,13 +280,14 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
 			};
 			var clock = new TestWatchdogClock();
-			var stateStore = new InMemoryRouterWatchdogStateStore();
+			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
 			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore, logger: logger);
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock,
+				logger: logger, monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			var firstCooldown = (await stateStore.LoadAsync(CancellationToken.None)).CooldownUntil;
+			var firstCooldown = monitor.CooldownUntil;
 
 			Assert.That(provider.ReconnectCalls, Is.EqualTo(1));
 			Assert.That(firstCooldown, Is.Not.Null);
@@ -297,64 +296,72 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			var state = await stateStore.LoadAsync(CancellationToken.None);
-
 			Assert.That(provider.ReconnectCalls, Is.EqualTo(2));
-			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(1));
-			Assert.That(state.CooldownUntil, Is.GreaterThan(firstCooldown!.Value));
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(1));
+			Assert.That(monitor.CooldownUntil, Is.GreaterThan(firstCooldown!.Value));
 			Assert.That(logger.Entries.Any(x =>
 				x.Level == LogLevel.Information && x.Message.Contains("cooldown completed")), Is.True);
 		}
 
 		[Test]
-		public async Task PublicObservation_ResetsPersistedAttempts()
+		public async Task PublicObservation_ResetsAttempts()
 		{
 			var options = RouterWatchdogTestFactory.CreateOptions(x => x.MaxReconnectAttempts = 5);
-			var stateStore = new InMemoryRouterWatchdogStateStore();
-
-			await stateStore.SavePolicyAsync(2, null, CancellationToken.None);
-
+			var isPublic = false;
 			var provider = new FakeRouterProvider
 			{
-				GetWanStatus = _ => Task.FromResult(Connected(Public))
+				GetWanStatus = _ => Task.FromResult(isPublic ? Connected(Public) : Connected(NonPublic)),
+				Reconnect = _ => Task.FromResult(Result.CreateErrorResult("reconnect failed"))
 			};
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, stateStore: stateStore);
+			var clock = new TestWatchdogClock();
+			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			var state = await stateStore.LoadAsync(CancellationToken.None);
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(1));
 
-			Assert.That(state.FailedReconnectAttempts, Is.Zero);
-			Assert.That(state.CooldownUntil, Is.Null);
+			isPublic = true;
+
+			await watchdog.CheckOnceAsync(CancellationToken.None);
+
+			Assert.That(monitor.FailedReconnectAttempts, Is.Zero);
+			Assert.That(monitor.CooldownUntil, Is.Null);
 		}
 
 		[Test]
-		public async Task Restart_RespectsPersistedCooldown()
+		public async Task Restart_StartsWithCleanPolicy()
 		{
 			var options = RouterWatchdogTestFactory.CreateOptions(x => x.MaxReconnectAttempts = 1);
-			var stateStore = new InMemoryRouterWatchdogStateStore();
 
 			var firstProvider = new FakeRouterProvider
 			{
-				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
+				GetWanStatus = _ => Task.FromResult(Connected(NonPublic)),
+				Reconnect = _ => Task.FromResult(Result.CreateErrorResult("reconnect failed"))
 			};
-			var firstWatchdog = RouterWatchdogTestFactory.Create(options, firstProvider, stateStore: stateStore);
+			var firstMonitor = new RouterWanStatusProvider(
+				Microsoft.Extensions.Options.Options.Create(options), new TestWatchdogClock());
+			var firstWatchdog = RouterWatchdogTestFactory.Create(options, firstProvider, monitor: firstMonitor);
 
 			await firstWatchdog.CheckOnceAsync(CancellationToken.None);
 
 			Assert.That(firstProvider.ReconnectCalls, Is.EqualTo(1));
+			Assert.That(firstMonitor.CooldownUntil, Is.Not.Null);
 
-			// Simulate an application restart: a new watchdog instance loads the
-			// same persisted state and must not start another reboot sequence.
+			// Simulate an application restart: policy counters and cooldown start
+			// fresh in the new process, so a bounded sequence is allowed again.
 			var secondProvider = new FakeRouterProvider
 			{
-				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
+				GetWanStatus = _ => Task.FromResult(Connected(NonPublic)),
+				Reconnect = _ => Task.FromResult(Result.CreateErrorResult("reconnect failed"))
 			};
-			var secondWatchdog = RouterWatchdogTestFactory.Create(options, secondProvider, stateStore: stateStore);
+			var secondMonitor = new RouterWanStatusProvider(
+				Microsoft.Extensions.Options.Options.Create(options), new TestWatchdogClock());
+			var secondWatchdog = RouterWatchdogTestFactory.Create(options, secondProvider, monitor: secondMonitor);
 
 			await secondWatchdog.CheckOnceAsync(CancellationToken.None);
 
-			Assert.That(secondProvider.ReconnectCalls, Is.Zero);
+			Assert.That(secondProvider.ReconnectCalls, Is.EqualTo(1));
 		}
 
 		[Test]
@@ -428,8 +435,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			var clock = new TestWatchdogClock();
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
-			var stateStore = new InMemoryRouterWatchdogStateStore();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore,
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock,
 				monitor: monitor);
 
 			var check = watchdog.CheckOnceAsync(CancellationToken.None);
@@ -439,10 +445,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.Reconnecting));
 			Assert.That(monitor.TryGetPublicAddress(out _), Is.False);
 
-			// The attempt is persisted before the router command is sent, so a
-			// restart during a reboot cannot bypass the attempt limit.
-			Assert.That((await stateStore.LoadAsync(CancellationToken.None)).FailedReconnectAttempts,
-				Is.EqualTo(1));
+			// The attempt is counted before the router command is sent.
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(1));
 
 			releaseReconnect.TrySetResult();
 
@@ -604,26 +608,28 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		[Test]
 		public async Task ManualReconnect_FailureDoesNotConsumeAutomaticBudgetOrCooldown()
 		{
-			var options = RouterWatchdogTestFactory.CreateOptions(x => x.ReconnectEnabled = false);
+			var options = RouterWatchdogTestFactory.CreateOptions(x => x.MaxReconnectAttempts = 1);
 			var provider = new FakeRouterProvider
 			{
-				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
+				GetWanStatus = _ => Task.FromResult(Connected(NonPublic)),
+				Reconnect = _ => Task.FromResult(Result.CreateErrorResult("reconnect failed"))
 			};
 			var clock = new TestWatchdogClock();
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
-			var stateStore = new InMemoryRouterWatchdogStateStore();
-			var existingCooldown = clock.UtcNow.AddHours(1);
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, monitor: monitor);
 
-			await stateStore.SavePolicyAsync(2, existingCooldown, CancellationToken.None);
+			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore,
-				monitor: monitor);
+			var existingCooldown = monitor.CooldownUntil;
+
+			Assert.That(existingCooldown, Is.Not.Null);
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(1));
 
 			var result = await watchdog.ReconnectManuallyAsync(CancellationToken.None);
 
 			Assert.That(result, Is.EqualTo(ManualReconnectStartResult.Started));
-			Assert.That(provider.ReconnectCalls, Is.EqualTo(1));
-			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(2));
+			Assert.That(provider.ReconnectCalls, Is.EqualTo(2));
+			Assert.That(monitor.FailedReconnectAttempts, Is.EqualTo(1));
 			Assert.That(monitor.CooldownUntil, Is.EqualTo(existingCooldown));
 		}
 
@@ -952,77 +958,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.ConnectedPublic));
 		}
 
-		[Test]
-		public async Task StateLoadFailure_BlocksMonitoringAndReconnect()
-		{
-			var options = RouterWatchdogTestFactory.CreateOptions();
-			var statusCalled = false;
-			var provider = new FakeRouterProvider
-			{
-				GetWanStatus = _ =>
-				{
-					statusCalled = true;
-
-					return Task.FromResult(Connected(Public));
-				}
-			};
-			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options),
-				new TestWatchdogClock());
-			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true }, logger: logger,
-				monitor: monitor);
-
-			await watchdog.CheckOnceAsync(CancellationToken.None);
-
-			Assert.That(statusCalled, Is.False);
-			Assert.That(provider.ReconnectCalls, Is.Zero);
-			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.Unknown));
-			Assert.That(monitor.TryGetPublicAddress(out _), Is.False);
-			var error = logger.Entries.Single(x => x.Level == LogLevel.Error);
-			Assert.That(error.Exception, Is.InstanceOf<RouterWatchdogStateException>());
-		}
-
-		[Test]
-		public async Task StateSaveFailure_BlocksReconnectBeforeCommand()
-		{
-			var options = RouterWatchdogTestFactory.CreateOptions();
-			var provider = new FakeRouterProvider
-			{
-				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
-			};
-			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options),
-				new TestWatchdogClock());
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: new ThrowingRouterWatchdogStateStore { FailSave = true }, monitor: monitor);
-
-			await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
-				watchdog.CheckOnceAsync(CancellationToken.None));
-
-			Assert.That(provider.ReconnectCalls, Is.Zero);
-			Assert.That(monitor.FailedReconnectAttempts, Is.Zero);
-		}
-
-		[Test]
-		public async Task ManualReconnect_StateLoadFailure_DoesNotCallReconnect()
-		{
-			var options = RouterWatchdogTestFactory.CreateOptions();
-			var provider = new FakeRouterProvider
-			{
-				GetWanStatus = _ => Task.FromResult(Connected(Public))
-			};
-			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true }, logger: logger);
-
-			var result = await watchdog.ReconnectManuallyAsync(CancellationToken.None);
-
-			Assert.That(result, Is.EqualTo(ManualReconnectStartResult.Started));
-			Assert.That(provider.ReconnectCalls, Is.Zero);
-			var error = logger.Entries.Single(x => x.Level == LogLevel.Error);
-			Assert.That(error.Exception, Is.InstanceOf<RouterWatchdogStateException>());
-			Assert.That(error.Message, Does.Contain("unavailable watchdog state"));
-		}
 	}
 
 	public class RouterWanStatusProviderTests

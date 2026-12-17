@@ -4,45 +4,26 @@ using System.Text.Json.Serialization;
 namespace DnsUpdater.Services.RouterWatchdog
 {
 	/// <summary>
-	/// Persisted watchdog policy state. Keeping the failed attempt counter and the
-	/// cooldown deadline on disk prevents an application restart from trivially
-	/// resetting the reconnection limit.
+	/// Host key state could not be read or written. New SSH trust must not proceed
+	/// without durable state.
 	/// </summary>
-	public sealed class RouterWatchdogState
-	{
-		public int FailedReconnectAttempts { get; set; }
-
-		public DateTimeOffset? CooldownUntil { get; set; }
-
-		public string? KnownHostKeyFingerprint { get; set; }
-	}
-
-	/// <summary>
-	/// State could not be read or written. Reconnection and new SSH trust must not
-	/// proceed without durable state.
-	/// </summary>
-	public sealed class RouterWatchdogStateException(string message, Exception? innerException = null)
+	public sealed class RouterHostKeyStoreException(string message, Exception? innerException = null)
 		: Exception(message, innerException);
 
-	public interface IRouterWatchdogStateStore
+	public interface IRouterHostKeyStore
 	{
-		Task<RouterWatchdogState> LoadAsync(CancellationToken cancellationToken);
-
-		Task SavePolicyAsync(int failedReconnectAttempts, DateTimeOffset? cooldownUntil,
-			CancellationToken cancellationToken);
-
 		Task<string?> GetKnownHostKeyFingerprintAsync(CancellationToken cancellationToken);
 
 		Task SetKnownHostKeyFingerprintAsync(string fingerprint, CancellationToken cancellationToken);
 	}
 
 	/// <summary>
-	/// Stores watchdog state in the existing persistent data directory next to
-	/// <c>data/settings.json</c>. No additional configuration or volume is needed.
-	/// Missing state is treated as a new installation; corrupt or unreadable state
-	/// fails closed.
+	/// Stores the pinned SSH host key fingerprint in the existing persistent data
+	/// directory next to <c>data/settings.json</c>. No additional configuration or
+	/// volume is needed. Missing state is treated as a new installation; corrupt or
+	/// unreadable state fails closed.
 	/// </summary>
-	public class JsonRouterWatchdogStateStore : IRouterWatchdogStateStore
+	public class JsonRouterHostKeyStore : IRouterHostKeyStore
 	{
 		public const string FileName = "router-watchdog.json";
 
@@ -56,39 +37,17 @@ namespace DnsUpdater.Services.RouterWatchdog
 			DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault
 		};
 
-		public JsonRouterWatchdogStateStore()
+		public JsonRouterHostKeyStore()
 			: this(GetDefaultStateFilePath())
 		{
 		}
 
-		public JsonRouterWatchdogStateStore(string stateFilePath)
+		public JsonRouterHostKeyStore(string stateFilePath)
 		{
 			_stateFilePath = Path.GetFullPath(stateFilePath);
 		}
 
 		public string StateFilePath => _stateFilePath;
-
-		public async Task<RouterWatchdogState> LoadAsync(CancellationToken cancellationToken)
-		{
-			using (await _lock.LockAsync(cancellationToken))
-			{
-				return await ReadUnsafeAsync(cancellationToken);
-			}
-		}
-
-		public async Task SavePolicyAsync(int failedReconnectAttempts, DateTimeOffset? cooldownUntil,
-			CancellationToken cancellationToken)
-		{
-			using (await _lock.LockAsync(cancellationToken))
-			{
-				var state = await ReadUnsafeAsync(cancellationToken);
-
-				state.FailedReconnectAttempts = failedReconnectAttempts;
-				state.CooldownUntil = cooldownUntil;
-
-				await WriteUnsafeAsync(state, cancellationToken);
-			}
-		}
 
 		public async Task<string?> GetKnownHostKeyFingerprintAsync(CancellationToken cancellationToken)
 		{
@@ -120,7 +79,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			return Path.Combine(directory, FileName);
 		}
 
-		private async Task<RouterWatchdogState> ReadUnsafeAsync(CancellationToken cancellationToken)
+		private async Task<PersistedHostKeyState> ReadUnsafeAsync(CancellationToken cancellationToken)
 		{
 			string content;
 
@@ -136,31 +95,31 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (FileNotFoundException)
 			{
-				return new RouterWatchdogState();
+				return new PersistedHostKeyState();
 			}
 			catch (DirectoryNotFoundException)
 			{
-				return new RouterWatchdogState();
+				return new PersistedHostKeyState();
 			}
 			catch (Exception ex)
 			{
-				throw new RouterWatchdogStateException(
-					$"Failed to read router watchdog state from {StateFilePath}.", ex);
+				throw new RouterHostKeyStoreException(
+					$"Failed to read router host key state from {StateFilePath}.", ex);
 			}
 
 			try
 			{
-				return JsonSerializer.Deserialize<RouterWatchdogState>(content, _jsonOptions)
+				return JsonSerializer.Deserialize<PersistedHostKeyState>(content, _jsonOptions)
 					?? throw new JsonException("The state document is empty.");
 			}
 			catch (JsonException ex)
 			{
-				throw new RouterWatchdogStateException(
-					$"Router watchdog state at {StateFilePath} is corrupt and cannot be trusted.", ex);
+				throw new RouterHostKeyStoreException(
+					$"Router host key state at {StateFilePath} is corrupt and cannot be trusted.", ex);
 			}
 		}
 
-		private async Task WriteUnsafeAsync(RouterWatchdogState state, CancellationToken cancellationToken)
+		private async Task WriteUnsafeAsync(PersistedHostKeyState state, CancellationToken cancellationToken)
 		{
 			try
 			{
@@ -183,9 +142,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (Exception ex)
 			{
-				throw new RouterWatchdogStateException(
-					$"Failed to persist router watchdog state to {StateFilePath}.", ex);
+				throw new RouterHostKeyStoreException(
+					$"Failed to persist router host key state to {StateFilePath}.", ex);
 			}
+		}
+
+		private sealed class PersistedHostKeyState
+		{
+			public string? KnownHostKeyFingerprint { get; set; }
 		}
 	}
 }

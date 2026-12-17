@@ -5,8 +5,8 @@ namespace DnsUpdater.Services
 	public static class ExceptionUtils
 	{
 		/// <summary>
-		/// Removes known secret values from text that is about to be logged,
-		/// persisted or sent in a notification.
+		/// Removes known secret values from text that is about to be logged or
+		/// persisted.
 		/// </summary>
 		public static string Redact(string? value, params string?[] secrets)
 		{

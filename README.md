@@ -204,7 +204,8 @@ stays enabled.
 | `ReconnectCooldownSeconds` | `3600` | Cooldown after the attempt limit is reached. Monitoring continues during cooldown. |
 
 A completed reconnection that still yields a nonpublic address counts as
-unsuccessful. Attempt limits and cooldown survive application restarts.
+unsuccessful. Attempt limits and cooldown are kept in memory for the current
+application run and reset on restart.
 
 #### Router settings
 
@@ -214,8 +215,8 @@ unsuccessful. Attempt limits and cooldown survive application restarts.
 | `Host` | when enabled | | Router hostname or IP address. |
 | `Port` | | `22` (Iskratel), `443` (Keenetic) | Management connection port. |
 | `Username` | Iskratel | | SSH username. |
-| `Password` | Iskratel | | SSH password. Never logged or included in notifications. |
-| `ApiToken` | Keenetic | | RCI access token. Never logged or included in notifications. |
+| `Password` | Iskratel | | SSH password. Never logged. |
+| `ApiToken` | Keenetic | | RCI access token. Never logged. |
 | `TlsServerName` | | `Host` | Keenetic certificate hostname used for TLS SNI and validation while connecting directly to `Host`. |
 | `WanInterface` | | `ppp0.1` (Iskratel), `PPPoE0` (Keenetic) | WAN interface to monitor. |
 | `HostKeyFingerprint` | | | Iskratel only. Optional SSH SHA256 fingerprint, for example `SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og`. |
@@ -246,7 +247,7 @@ Do not commit credentials to `data/settings.json` or any tracked file.
    first successful connection pin the SHA256 fingerprint in
    `data/router-watchdog.json` (trust on first use). A warning is logged.
 2. Every later connection must present the same key. A changed key is rejected,
-   a notification is sent, and the stored key is not replaced automatically.
+   an error is logged, and the stored key is not replaced automatically.
 3. Obtain the fingerprint with:
    ```sh
    ssh-keyscan -p 22 -t rsa 192.168.0.1 | ssh-keygen -lf -
@@ -260,11 +261,12 @@ this router connection.
 
 #### State file
 
-`data/router-watchdog.json` is runtime state in the existing `./data` volume. It
-stores `failed_reconnect_attempts`, `cooldown_until` and
-`known_host_key_fingerprint`. It contains no router password or API token.
-Deleting it resets both reboot protection and pinned SSH trust, so do that
-deliberately. No additional volume is required.
+`data/router-watchdog.json` stores only `known_host_key_fingerprint` (Iskratel
+SSH trust) in the existing `./data` volume. It contains no router password or
+API token. Reconnection attempt limits and cooldown are in-memory only and reset
+on restart. Legacy `failed_reconnect_attempts` and `cooldown_until` fields from
+older versions are ignored. Deleting the file resets pinned SSH trust, so do
+that deliberately. No additional volume is required.
 
 ### Providers
 

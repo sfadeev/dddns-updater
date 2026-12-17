@@ -79,7 +79,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 		public const string ReconnectOutcomeUncertain = "Router WAN reconnection outcome is uncertain";
 	}
 
-	public class RouterProviderFactory(IRouterWatchdogStateStore stateStore, ILoggerFactory loggerFactory)
+	public class RouterProviderFactory(IRouterHostKeyStore hostKeyStore, ILoggerFactory loggerFactory)
 		: IRouterProviderFactory
 	{
 		private static readonly RouterProviderDefaults IskratelDefaults = new(
@@ -140,7 +140,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			if (string.Equals(defaults.Type, RouterProviderTypes.IskratelRtGm3, StringComparison.OrdinalIgnoreCase))
 			{
-				var sessionFactory = new IskratelSshSessionFactory(settings, stateStore,
+				var sessionFactory = new IskratelSshSessionFactory(settings, hostKeyStore,
 					loggerFactory.CreateLogger<IskratelSshSessionFactory>());
 
 				return new IskratelRouterProvider(settings, sessionFactory,

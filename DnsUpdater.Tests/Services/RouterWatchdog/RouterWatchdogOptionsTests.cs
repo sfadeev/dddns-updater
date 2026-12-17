@@ -9,7 +9,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		private static RouterWatchdogOptionsValidator CreateValidator()
 		{
-			var factory = new RouterProviderFactory(new InMemoryRouterWatchdogStateStore(), NullLoggerFactory.Instance);
+			var factory = new RouterProviderFactory(new InMemoryRouterHostKeyStore(), NullLoggerFactory.Instance);
 
 			return new RouterWatchdogOptionsValidator(factory);
 		}
@@ -213,7 +213,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		private static RouterProviderFactory CreateFactory()
 		{
-			return new RouterProviderFactory(new InMemoryRouterWatchdogStateStore(), NullLoggerFactory.Instance);
+			return new RouterProviderFactory(new InMemoryRouterHostKeyStore(), NullLoggerFactory.Instance);
 		}
 
 		[Test]

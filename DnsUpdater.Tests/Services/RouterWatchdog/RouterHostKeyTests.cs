@@ -54,18 +54,18 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		[Test]
 		public async Task TrustOnFirstUse_PersistenceFailure_BlocksNewTrust()
 		{
-			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true });
+			var trust = new RouterHostKeyTrust(new ThrowingRouterHostKeyStore { FailWrite = true });
 
 			var expectation = await trust.PrepareAsync(null, CancellationToken.None);
 
-			await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
+			await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
 				trust.EnsurePersistedAsync(expectation, Fingerprint, CancellationToken.None));
 		}
 
 		[Test]
 		public async Task ExplicitFingerprint_PersistenceFailure_DoesNotBlockConfiguredTrust()
 		{
-			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true });
+			var trust = new RouterHostKeyTrust(new ThrowingRouterHostKeyStore { FailWrite = true });
 
 			var expectation = await trust.PrepareAsync(Fingerprint, CancellationToken.None);
 			var persisted = await trust.EnsurePersistedAsync(expectation, Fingerprint, CancellationToken.None);
@@ -78,7 +78,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		public async Task ExplicitFingerprint_PersistenceFailure_LogsSingleWarningWithCause()
 		{
 			var logger = new RecordingLogger<RouterHostKeyTrust>();
-			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true }, logger);
+			var trust = new RouterHostKeyTrust(new ThrowingRouterHostKeyStore { FailWrite = true }, logger);
 
 			var expectation = await trust.PrepareAsync(Fingerprint, CancellationToken.None);
 			var persisted = await trust.EnsurePersistedAsync(expectation, Fingerprint, CancellationToken.None);
@@ -87,7 +87,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			var warning = logger.Entries.Single();
 			Assert.That(warning.Level, Is.EqualTo(Microsoft.Extensions.Logging.LogLevel.Warning));
 			Assert.That(warning.Message, Does.Contain("could not be persisted"));
-			Assert.That(warning.Exception, Is.InstanceOf<RouterWatchdogStateException>());
+			Assert.That(warning.Exception, Is.InstanceOf<RouterHostKeyStoreException>());
 			Assert.That(warning.Exception!.InnerException, Is.InstanceOf<IOException>());
 			Assert.That(warning.Exception.InnerException!.Message, Is.EqualTo("disk full"));
 		}
@@ -95,7 +95,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		[Test]
 		public async Task ExistingPinnedKey_IsNeverReplaced()
 		{
-			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true });
+			var trust = new RouterHostKeyTrust(new ThrowingRouterHostKeyStore { FailWrite = true });
 			var expectation = new RouterHostKeyExpectation(null, Fingerprint);
 
 			var persisted = await trust.EnsurePersistedAsync(expectation, "SHA256:different",
@@ -108,20 +108,23 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		[Test]
 		public async Task CorruptState_FailsTrustPreparation()
 		{
-			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownRead = true });
+			var trust = new RouterHostKeyTrust(new ThrowingRouterHostKeyStore { FailRead = true });
 
-			await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
+			await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
 				trust.PrepareAsync(null, CancellationToken.None));
 		}
 	}
 
-	public class RouterWatchdogStateStoreTests
-	{		private string _directory = null!;
+	public class RouterHostKeyStoreTests
+	{
+		private const string Fingerprint = "SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og";
+
+		private string _directory = null!;
 
 		[SetUp]
 		public void SetUp()
 		{
-			_directory = Path.Combine(Path.GetTempPath(), "dddns-router-watchdog-tests", Guid.NewGuid().ToString("N"));
+			_directory = Path.Combine(Path.GetTempPath(), "dddns-router-host-key-tests", Guid.NewGuid().ToString("N"));
 
 			Directory.CreateDirectory(_directory);
 		}
@@ -135,45 +138,47 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			}
 		}
 
-		private JsonRouterWatchdogStateStore CreateStore()
+		private JsonRouterHostKeyStore CreateStore()
 		{
-			return new JsonRouterWatchdogStateStore(
-				Path.Combine(_directory, JsonRouterWatchdogStateStore.FileName));
+			return new JsonRouterHostKeyStore(
+				Path.Combine(_directory, JsonRouterHostKeyStore.FileName));
 		}
 
 		[Test]
 		public void StateFile_IsStoredInExistingDataDirectory()
 		{
-			var store = new JsonRouterWatchdogStateStore();
+			var store = new JsonRouterHostKeyStore();
 
 			Assert.That(store.StateFilePath, Does.EndWith(Path.Combine("data", "router-watchdog.json")));
 		}
 
 		[Test]
-		public async Task SavePolicy_IsPersistedAcrossStoreInstances()
+		public async Task Fingerprint_IsPersistedAcrossStoreInstances()
 		{
-			var cooldownUntil = DateTimeOffset.Parse("2026-01-01T01:00:00+00:00");
+			await CreateStore().SetKnownHostKeyFingerprintAsync(Fingerprint, CancellationToken.None);
 
-			await CreateStore().SavePolicyAsync(3, cooldownUntil, CancellationToken.None);
+			var stored = await CreateStore().GetKnownHostKeyFingerprintAsync(CancellationToken.None);
 
-			var state = await CreateStore().LoadAsync(CancellationToken.None);
-
-			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(3));
-			Assert.That(state.CooldownUntil, Is.EqualTo(cooldownUntil));
+			Assert.That(stored, Is.EqualTo(Fingerprint));
 		}
 
 		[Test]
-		public async Task PolicySave_PreservesPinnedHostKey()
+		public async Task LegacyFile_LoadsFingerprintAndIgnoresPolicyFields()
 		{
-			const string fingerprint = "SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og";
+			var store = CreateStore();
 
-			await CreateStore().SetKnownHostKeyFingerprintAsync(fingerprint, CancellationToken.None);
-			await CreateStore().SavePolicyAsync(2, null, CancellationToken.None);
+			File.WriteAllText(store.StateFilePath,
+				$$"""
+				{
+				  "failed_reconnect_attempts": 4,
+				  "cooldown_until": "2026-01-01T01:00:00+00:00",
+				  "known_host_key_fingerprint": "{{Fingerprint}}"
+				}
+				""");
 
-			var state = await CreateStore().LoadAsync(CancellationToken.None);
+			var stored = await store.GetKnownHostKeyFingerprintAsync(CancellationToken.None);
 
-			Assert.That(state.KnownHostKeyFingerprint, Is.EqualTo(fingerprint));
-			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(2));
+			Assert.That(stored, Is.EqualTo(Fingerprint));
 		}
 
 		[Test]
@@ -183,7 +188,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			File.WriteAllText(store.StateFilePath, "{ not json");
 
-			await Assert.ThrowsAsync<RouterWatchdogStateException>(() => store.LoadAsync(CancellationToken.None));
+			await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
+				store.GetKnownHostKeyFingerprintAsync(CancellationToken.None));
 		}
 
 		[Test]
@@ -194,8 +200,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			// A directory at the final path makes the atomic file replacement fail.
 			Directory.CreateDirectory(store.StateFilePath);
 
-			var exception = await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
-				store.SavePolicyAsync(1, null, CancellationToken.None));
+			var exception = await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
+				store.SetKnownHostKeyFingerprintAsync(Fingerprint, CancellationToken.None));
 
 			Assert.That(exception, Is.Not.Null);
 			Assert.That(exception!.Message, Does.Contain(store.StateFilePath));
@@ -203,13 +209,11 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		}
 
 		[Test]
-		public async Task MissingStateFile_LoadsEmptyState()
+		public async Task MissingStateFile_ReturnsNullFingerprint()
 		{
-			var state = await CreateStore().LoadAsync(CancellationToken.None);
+			var fingerprint = await CreateStore().GetKnownHostKeyFingerprintAsync(CancellationToken.None);
 
-			Assert.That(state.FailedReconnectAttempts, Is.Zero);
-			Assert.That(state.CooldownUntil, Is.Null);
-			Assert.That(state.KnownHostKeyFingerprint, Is.Null);
+			Assert.That(fingerprint, Is.Null);
 		}
 
 		[Test]
@@ -222,11 +226,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			}
 
 			var store = CreateStore();
-			var cooldownUntil = DateTimeOffset.Parse("2026-01-01T01:00:00+00:00");
 
-			await store.SavePolicyAsync(3, cooldownUntil, CancellationToken.None);
-			await store.SetKnownHostKeyFingerprintAsync(
-				"SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og", CancellationToken.None);
+			await store.SetKnownHostKeyFingerprintAsync(Fingerprint, CancellationToken.None);
 
 			File.SetUnixFileMode(store.StateFilePath, UnixFileMode.None);
 
@@ -242,12 +243,12 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				{
 				}
 
-				await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
-					store.LoadAsync(CancellationToken.None));
+				await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
+					store.GetKnownHostKeyFingerprintAsync(CancellationToken.None));
 
 				var trust = new RouterHostKeyTrust(store);
 
-				await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
+				await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
 					trust.PrepareAsync(null, CancellationToken.None));
 			}
 			finally
@@ -258,23 +259,20 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		[Test]
 		[UnsupportedOSPlatform("windows")]
-		public async Task InaccessibleParentDirectory_ThrowsAndPreservesOriginalState()
+		public async Task InaccessibleParentDirectory_ThrowsAndPreservesFingerprint()
 		{
 			if (OperatingSystem.IsWindows())
 			{
 				Assert.Ignore("Unix directory permissions are required for this test.");
 			}
 
-			const string fingerprint = "SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og";
 			var parentDirectory = Path.Combine(_directory, "protected");
 			Directory.CreateDirectory(parentDirectory);
 
-			var stateFilePath = Path.Combine(parentDirectory, JsonRouterWatchdogStateStore.FileName);
-			var store = new JsonRouterWatchdogStateStore(stateFilePath);
-			var cooldownUntil = DateTimeOffset.Parse("2026-01-01T01:00:00+00:00");
+			var stateFilePath = Path.Combine(parentDirectory, JsonRouterHostKeyStore.FileName);
+			var store = new JsonRouterHostKeyStore(stateFilePath);
 
-			await store.SavePolicyAsync(4, cooldownUntil, CancellationToken.None);
-			await store.SetKnownHostKeyFingerprintAsync(fingerprint, CancellationToken.None);
+			await store.SetKnownHostKeyFingerprintAsync(Fingerprint, CancellationToken.None);
 
 			File.SetUnixFileMode(parentDirectory, UnixFileMode.None);
 
@@ -290,12 +288,12 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				{
 				}
 
-				await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
-					store.LoadAsync(CancellationToken.None));
+				await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
+					store.GetKnownHostKeyFingerprintAsync(CancellationToken.None));
 
 				var trust = new RouterHostKeyTrust(store);
 
-				await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
+				await Assert.ThrowsAsync<RouterHostKeyStoreException>(() =>
 					trust.PrepareAsync(null, CancellationToken.None));
 			}
 			finally
@@ -304,11 +302,9 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 					UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 			}
 
-			var restored = await store.LoadAsync(CancellationToken.None);
+			var restored = await store.GetKnownHostKeyFingerprintAsync(CancellationToken.None);
 
-			Assert.That(restored.FailedReconnectAttempts, Is.EqualTo(4));
-			Assert.That(restored.CooldownUntil, Is.EqualTo(cooldownUntil));
-			Assert.That(restored.KnownHostKeyFingerprint, Is.EqualTo(fingerprint));
+			Assert.That(restored, Is.EqualTo(Fingerprint));
 		}
 	}
 }

@@ -125,92 +125,43 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		}
 	}
 
-	public sealed class InMemoryRouterWatchdogStateStore : IRouterWatchdogStateStore
+	public sealed class InMemoryRouterHostKeyStore : IRouterHostKeyStore
 	{
-		private RouterWatchdogState _state = new();
+		private string? _fingerprint;
 
-		public int SaveCount { get; private set; }
-
-		public Task<RouterWatchdogState> LoadAsync(CancellationToken cancellationToken)
-		{
-			return Task.FromResult(Clone(_state));
-		}
-
-		public Task SavePolicyAsync(int failedReconnectAttempts, DateTimeOffset? cooldownUntil,
-			CancellationToken cancellationToken)
-		{
-			SaveCount++;
-
-			_state = new RouterWatchdogState
-			{
-				FailedReconnectAttempts = failedReconnectAttempts,
-				CooldownUntil = cooldownUntil,
-				KnownHostKeyFingerprint = _state.KnownHostKeyFingerprint
-			};
-
-			return Task.CompletedTask;
-		}
+		public string? Fingerprint => _fingerprint;
 
 		public Task<string?> GetKnownHostKeyFingerprintAsync(CancellationToken cancellationToken)
 		{
-			return Task.FromResult(_state.KnownHostKeyFingerprint);
+			return Task.FromResult(_fingerprint);
 		}
 
 		public Task SetKnownHostKeyFingerprintAsync(string fingerprint, CancellationToken cancellationToken)
 		{
-			_state.KnownHostKeyFingerprint = fingerprint;
+			_fingerprint = fingerprint;
 
 			return Task.CompletedTask;
 		}
-
-		private static RouterWatchdogState Clone(RouterWatchdogState state)
-		{
-			return new RouterWatchdogState
-			{
-				FailedReconnectAttempts = state.FailedReconnectAttempts,
-				CooldownUntil = state.CooldownUntil,
-				KnownHostKeyFingerprint = state.KnownHostKeyFingerprint
-			};
-		}
 	}
 
-	public sealed class ThrowingRouterWatchdogStateStore : IRouterWatchdogStateStore
+	public sealed class ThrowingRouterHostKeyStore : IRouterHostKeyStore
 	{
-		public bool FailLoad { get; set; }
+		public bool FailRead { get; set; }
 
-		public bool FailSave { get; set; }
-
-		public bool FailKnownRead { get; set; }
-
-		public bool FailKnownWrite { get; set; }
-
-		public Task<RouterWatchdogState> LoadAsync(CancellationToken cancellationToken)
-		{
-			return FailLoad
-				? Task.FromException<RouterWatchdogState>(
-					new RouterWatchdogStateException("state load failed"))
-				: Task.FromResult(new RouterWatchdogState());
-		}
-
-		public Task SavePolicyAsync(int failedReconnectAttempts, DateTimeOffset? cooldownUntil,
-			CancellationToken cancellationToken)
-		{
-			return FailSave
-				? Task.FromException(new RouterWatchdogStateException("state save failed"))
-				: Task.CompletedTask;
-		}
+		public bool FailWrite { get; set; }
 
 		public Task<string?> GetKnownHostKeyFingerprintAsync(CancellationToken cancellationToken)
 		{
-			return FailKnownRead
-				? Task.FromException<string?>(new RouterWatchdogStateException("host key read failed"))
+			return FailRead
+				? Task.FromException<string?>(new RouterHostKeyStoreException("host key read failed",
+					new IOException("disk unavailable")))
 				: Task.FromResult<string?>(null);
 		}
 
 		public Task SetKnownHostKeyFingerprintAsync(string fingerprint, CancellationToken cancellationToken)
 		{
-			return FailKnownWrite
-				? Task.FromException(new RouterWatchdogStateException("host key write failed",
+			return FailWrite
+				? Task.FromException(new RouterHostKeyStoreException("host key write failed",
 					new IOException("disk full")))
 				: Task.CompletedTask;
 		}
@@ -287,12 +238,11 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		public static DnsUpdater.Services.RouterWatchdog.RouterWatchdog Create(RouterWatchdogOptions options,
 			IRouterProvider provider, TestWatchdogClock? clock = null,
-			IRouterWatchdogStateStore? stateStore = null, RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>? logger = null,
+			RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>? logger = null,
 			RecordingDnsUpdateTrigger? trigger = null, RouterWanStatusProvider? monitor = null,
 			RouterWanWriteCoordinator? writeCoordinator = null)
 		{
 			clock ??= new TestWatchdogClock();
-			stateStore ??= new InMemoryRouterWatchdogStateStore();
 			logger ??= new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			trigger ??= new RecordingDnsUpdateTrigger();
 			monitor ??= new RouterWanStatusProvider(Options.Create(options), clock);
@@ -301,7 +251,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			var factory = new FakeRouterProviderFactory(provider);
 
 			return new DnsUpdater.Services.RouterWatchdog.RouterWatchdog(logger,
-				Options.Create(options), factory, stateStore, monitor, trigger, writeCoordinator, clock);
+				Options.Create(options), factory, monitor, trigger, writeCoordinator, clock);
 		}
 	}
 

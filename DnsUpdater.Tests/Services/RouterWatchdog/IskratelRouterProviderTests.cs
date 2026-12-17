@@ -284,8 +284,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		public async Task OpenFailure_PreservesInnerDiagnosticCauseAndRedactsPassword()
 		{
 			var (provider, sessions) = CreateProvider();
-			sessions.OpenException = new RouterWatchdogStateException(
-				"Failed to read router watchdog state from /app/data/router-watchdog.json.",
+			sessions.OpenException = new RouterHostKeyStoreException(
+				"Failed to read router host key state from /app/data/router-watchdog.json.",
 				new IOException("permission denied for secret"));
 
 			var status = await provider.GetWanStatusAsync(CancellationToken.None);
@@ -293,7 +293,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			foreach (var error in new[] { status.Error, reconnect.Error })
 			{
-				Assert.That(error, Does.Contain("Failed to read router watchdog state"));
+				Assert.That(error, Does.Contain("Failed to read router host key state"));
 				Assert.That(error, Does.Contain("permission denied for ***"));
 				Assert.That(error, Does.Not.Contain("secret"));
 			}

@@ -12,7 +12,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 	/// trust must be persisted before it can be used; explicit configuration is
 	/// already durable and is persisted on a best-effort basis.
 	/// </summary>
-	public sealed class RouterHostKeyTrust(IRouterWatchdogStateStore stateStore, ILogger? logger = null)
+	public sealed class RouterHostKeyTrust(IRouterHostKeyStore hostKeyStore, ILogger? logger = null)
 	{
 		private readonly ILogger _logger = logger ?? NullLogger.Instance;
 
@@ -23,7 +23,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 				? null
 				: RouterHostKeyVerifier.Format(configuredFingerprint);
 
-			var stored = await stateStore.GetKnownHostKeyFingerprintAsync(cancellationToken);
+			var stored = await hostKeyStore.GetKnownHostKeyFingerprintAsync(cancellationToken);
 
 			return new RouterHostKeyExpectation(configured, stored);
 		}
@@ -44,11 +44,11 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			try
 			{
-				await stateStore.SetKnownHostKeyFingerprintAsync(observedFingerprint, cancellationToken);
+				await hostKeyStore.SetKnownHostKeyFingerprintAsync(observedFingerprint, cancellationToken);
 
 				return true;
 			}
-			catch (RouterWatchdogStateException ex)
+			catch (RouterHostKeyStoreException ex)
 			{
 				if (expectation.ConfiguredFingerprint == null)
 				{

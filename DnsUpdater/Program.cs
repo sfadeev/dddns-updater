@@ -66,7 +66,7 @@ namespace DnsUpdater
 					.AddHostedService<HealthcheckLifecycleService>()
 					.AddSingleton(TimeProvider.System)
 					.AddSingleton<IWatchdogClock, SystemWatchdogClock>()
-					.AddSingleton<IRouterWatchdogStateStore, JsonRouterWatchdogStateStore>()
+					.AddSingleton<IRouterHostKeyStore, JsonRouterHostKeyStore>()
 					.AddSingleton<IRouterProviderFactory, RouterProviderFactory>()
 					.AddSingleton<RouterWanStatusProvider>()
 					.AddSingleton<IRouterWanStatusProvider>(services =>
