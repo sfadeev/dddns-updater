@@ -27,7 +27,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			public FakeUpdateStorage Storage { get; } = new();
 
-			public RecordingMessageSender Messages { get; } = new();
+			public RecordingLogger<DnsUpdateService> Logger { get; } = new();
 
 			public AppOptions Options { get; }
 
@@ -84,12 +84,12 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					new TestWatchdogClock());
 				var writeCoordinator = new RouterWanWriteCoordinator(monitor);
 				var processor = new DnsUpdateProcessor(NullLogger<DnsUpdateProcessor>.Instance, configuration,
-					Resolver, IpProvider, keyedProvider, new FakeHealthcheckService(), Messages, Storage, monitor,
+					Resolver, IpProvider, keyedProvider, new FakeHealthcheckService(), Storage, monitor,
 					writeCoordinator);
 				var options = Microsoft.Extensions.Options.Options.Create(Options);
 
 				BackoffPolicy = new BackoffPolicy(options, () => jitterSample);
-				_service = new DnsUpdateService(NullLogger<DnsUpdateService>.Instance, options, processor,
+				_service = new DnsUpdateService(Logger, options, processor,
 					BackoffPolicy, Time, configuration);
 			}
 
@@ -269,11 +269,38 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			Assert.That(await trigger.TriggerAsync(CancellationToken.None), Is.True);
 
+			Assert.That(harness.Logger.Entries.Any(x =>
+				x.Level == Microsoft.Extensions.Logging.LogLevel.Information
+				&& x.Message.Contains("backoff reset", StringComparison.Ordinal)), Is.True);
+
 			await provider.WaitForCallsAsync(3);
 			await harness.Time.WaitForActiveTimerAsync();
 
 			Assert.That(provider.Calls, Is.EqualTo(3));
 			Assert.That(harness.Time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(10)));
+		}
+
+		[Test]
+		public async Task WanTrigger_WithoutActiveBackoff_LogsResetAtDebug()
+		{
+			var provider = new ScriptedDnsProvider();
+			await using var harness = CreateHarness(provider);
+
+			await harness.StartAsync();
+			await provider.WaitForCallsAsync(1);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			Assert.That(await harness.CreateTrigger().TriggerAsync(CancellationToken.None), Is.True);
+
+			await provider.WaitForCallsAsync(2);
+			await harness.Time.WaitForActiveTimerAsync();
+
+			var resetEntries = harness.Logger.Entries
+				.Where(x => x.Message.Contains("backoff reset", StringComparison.Ordinal))
+				.ToArray();
+			Assert.That(resetEntries, Is.Not.Empty);
+			Assert.That(resetEntries.Select(x => x.Level),
+				Has.All.EqualTo(Microsoft.Extensions.Logging.LogLevel.Debug));
 		}
 
 		[Test]

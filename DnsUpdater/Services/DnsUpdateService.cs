@@ -79,7 +79,11 @@ namespace DnsUpdater.Services
 
 			foreach (var reset in resets)
 			{
-				logger.LogInformation(
+				var level = reset.PreviousFailures > 0 || reset.RetryAfterUntil != null
+					? LogLevel.Information
+					: LogLevel.Debug;
+
+				logger.Log(level,
 					"DNS provider {Provider} backoff reset because {Reason}; previous consecutive failures {PreviousConsecutiveFailures}, next scheduled attempt {NextScheduledAttempt}, RetryAfterUntil {RetryAfterUntil}.",
 					reset.Provider, reason, reset.PreviousFailures, reset.NextAttemptAt, reset.RetryAfterUntil);
 			}
@@ -241,7 +245,7 @@ namespace DnsUpdater.Services
 					}
 					catch (Exception ex)
 					{
-						logger.LogDebug(ex, "In-flight DNS provider check failed during shutdown.");
+						logger.LogWarning(ex, "In-flight DNS provider check failed during shutdown.");
 					}
 
 					foreach (var state in inFlight.Keys)

@@ -25,8 +25,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 	/// </summary>
 	public sealed class RouterWatchdog(ILogger<RouterWatchdog> logger, IOptions<RouterWatchdogOptions> options,
 		IRouterProviderFactory providerFactory, IRouterWatchdogStateStore stateStore,
-		RouterWanStatusProvider wanStatusProvider, IMessageSender messageSender,
-		IDnsUpdateTrigger dnsUpdateTrigger, RouterWanWriteCoordinator dnsWriteCoordinator, IWatchdogClock clock)
+		RouterWanStatusProvider wanStatusProvider, IDnsUpdateTrigger dnsUpdateTrigger,
+		RouterWanWriteCoordinator dnsWriteCoordinator, IWatchdogClock clock)
 	{
 		private readonly AsyncLock _lock = new();
 
@@ -36,7 +36,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 		private RouterWanState _lastState = RouterWanState.Unknown;
 		private IPAddress? _lastPublicAddress;
-		private bool _cooldownNoticeSent;
 		private bool _hostKeyFailureNotified;
 		private int _reconnectReservation;
 		private int _dnsUpdatePending;
@@ -204,8 +203,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 			_provider = providerFactory.Create(Options);
 			_state = await stateStore.LoadAsync(cancellationToken);
 
-			_cooldownNoticeSent = _state.CooldownUntil is { } cooldownUntil && cooldownUntil > clock.UtcNow;
-
 			wanStatusProvider.ReportPolicy(_state.FailedReconnectAttempts, _state.CooldownUntil);
 
 			_initialized = true;
@@ -241,7 +238,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			if (result.Success == false || result.Data == null)
 			{
-				await HandleCommunicationFailureAsync(previousState, now, Sanitize(result.Error), cancellationToken);
+				HandleCommunicationFailure(previousState, now, Sanitize(result.Error));
 
 				return;
 			}
@@ -265,14 +262,14 @@ namespace DnsUpdater.Services.RouterWatchdog
 				return;
 			}
 
-			await HandleUnavailableAsync(previousState, now,
+			HandleUnavailable(previousState, now,
 				status.State == WanConnectionState.Disconnected
 					? RouterWanState.Disconnected
-					: RouterWanState.Unknown, status, cancellationToken);
+					: RouterWanState.Unknown, status);
 		}
 
-		private async Task HandleCommunicationFailureAsync(RouterWanState previousState, DateTimeOffset now,
-			string? error, CancellationToken cancellationToken)
+		private void HandleCommunicationFailure(RouterWanState previousState, DateTimeOffset now,
+			string? error)
 		{
 			wanStatusProvider.Report(RouterWanState.CommunicationFailure, null, now, error);
 
@@ -286,9 +283,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 					logger.LogError("Router {Host} presented an untrusted SSH host key: {Error}",
 						Options.Router.Host, error);
 
-					await NotifyAsync(Messages.RouterHostKeyVerificationFailed(Options.Router.Host!, error),
-						MessageType.Failure, cancellationToken);
-
 					_hostKeyFailureNotified = true;
 				}
 			}
@@ -300,29 +294,23 @@ namespace DnsUpdater.Services.RouterWatchdog
 				{
 					logger.LogWarning("Failed to get WAN status from router {Host}: {Error}", Options.Router.Host,
 						error);
-
-					await NotifyAsync(Messages.RouterCommunicationFailed(Options.Router.Host!, error),
-						MessageType.Failure, cancellationToken);
 				}
 			}
 
 			_lastState = RouterWanState.CommunicationFailure;
 		}
 
-		private async Task HandleUnavailableAsync(RouterWanState previousState, DateTimeOffset now,
-			RouterWanState state, WanStatus status, CancellationToken cancellationToken)
+		private void HandleUnavailable(RouterWanState previousState, DateTimeOffset now,
+			RouterWanState state, WanStatus status)
 		{
 			wanStatusProvider.Report(state, null, now, status.Detail, status.Uptime, status.SessionId,
 				status.ConnectionUptime);
 
-			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
+			ReportCommunicationRestored(previousState);
 
 			if (previousState is not (RouterWanState.Disconnected or RouterWanState.Unknown))
 			{
 				logger.LogWarning("Router WAN is unavailable: {Detail}", status.Detail);
-
-				await NotifyAsync(Messages.RouterWanUnavailable(status.Detail), MessageType.Warning,
-					cancellationToken);
 			}
 
 			_lastState = state;
@@ -336,7 +324,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			wanStatusProvider.Report(RouterWanState.ConnectedPublic, address, now, status.Detail, status.Uptime,
 				status.SessionId, status.ConnectionUptime);
 
-			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
+			ReportCommunicationRestored(previousState);
 			await ResetReconnectStateAsync(cancellationToken);
 
 			var previousPublicAddress = _lastPublicAddress;
@@ -347,8 +335,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 			if (previousState != RouterWanState.ConnectedPublic)
 			{
 				logger.LogInformation("Router reports public WAN IPv4 {Address}.", address);
-
-				await NotifyAsync(Messages.RouterPublicWanObtained(address), MessageType.Success, cancellationToken);
 
 				if (publicAddressChanged)
 				{
@@ -374,14 +360,11 @@ namespace DnsUpdater.Services.RouterWatchdog
 			wanStatusProvider.Report(RouterWanState.ConnectedNonPublic, address, now, status.Detail, status.Uptime,
 				status.SessionId, status.ConnectionUptime);
 
-			await NotifyCommunicationRestoredAsync(previousState, cancellationToken);
+			ReportCommunicationRestored(previousState);
 
 			if (previousState != RouterWanState.ConnectedNonPublic)
 			{
 				logger.LogWarning("Router WAN IPv4 {Address} is not globally reachable.", address);
-
-				await NotifyAsync(Messages.RouterNonPublicWanDetected(address), MessageType.Warning,
-					cancellationToken);
 			}
 
 			_lastState = RouterWanState.ConnectedNonPublic;
@@ -460,9 +443,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 				logger.LogWarning("Initiating manual router WAN reconnection.");
 			}
 
-			await NotifyAsync(Messages.RouterReconnectInitiated(Options.Router.Host!), MessageType.Warning,
-				cancellationToken);
-
 			Result reconnectResult;
 
 			try
@@ -514,9 +494,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				logger.LogInformation("Router WAN reconnection succeeded; public IPv4 {Address}.", address);
 
-				await NotifyAsync(Messages.RouterReconnectSucceeded(address), MessageType.Success,
-					cancellationToken);
-
 				var publicAddressChanged = _lastPublicAddress == null || _lastPublicAddress.Equals(address) == false;
 
 				_lastPublicAddress = address;
@@ -557,8 +534,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			logger.LogWarning("Router WAN reconnection did not restore a public IPv4 address: {Reason}", reason);
 
-			await NotifyAsync(Messages.RouterReconnectFailed(reason), MessageType.Failure, cancellationToken);
-
 			if (countAutomaticAttempt)
 			{
 				await HandleUnsuccessfulAttemptAsync(verifiedAt, cancellationToken);
@@ -590,7 +565,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 				outcomeUncertain ? null : previousSnapshot.ConnectionUptime);
 			wanStatusProvider.ReportReconnectOutcome($"Failed — {error}");
 
-			await NotifyAsync(Messages.RouterReconnectFailed(error), MessageType.Failure, cancellationToken);
+			logger.LogError("Router WAN reconnection failed: {Error}", Sanitize(error));
 
 			if (countAutomaticAttempt)
 			{
@@ -769,16 +744,9 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 			await SavePolicyAsync(cancellationToken);
 
-			_cooldownNoticeSent = true;
-
 			logger.LogWarning(
 				"Router WAN reconnection limit reached after {Attempts} attempt(s); cooldown until {CooldownUntil}.",
 				_state.FailedReconnectAttempts, cooldownUntil);
-
-			await NotifyAsync(Messages.RouterReconnectLimitReached(_state.FailedReconnectAttempts),
-				MessageType.Failure, cancellationToken);
-			await NotifyAsync(Messages.RouterReconnectCooldownStarted(cooldownUntil), MessageType.Warning,
-				cancellationToken);
 		}
 
 		private async Task ExpireCooldownAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -794,13 +762,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 			await SavePolicyAsync(cancellationToken);
 
 			logger.LogInformation("Router WAN reconnection cooldown completed; another bounded attempt sequence is allowed.");
-
-			if (_cooldownNoticeSent)
-			{
-				await NotifyAsync(Messages.RouterReconnectCooldownCompleted(), MessageType.Info, cancellationToken);
-			}
-
-			_cooldownNoticeSent = false;
 		}
 
 		private async Task ResetReconnectStateAsync(CancellationToken cancellationToken)
@@ -814,8 +775,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 			_state.CooldownUntil = null;
 
 			await SavePolicyAsync(cancellationToken);
-
-			_cooldownNoticeSent = false;
 
 			logger.LogInformation("Router WAN reconnection counters reset after a public WAN IPv4 address was confirmed.");
 		}
@@ -885,31 +844,11 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 		}
 
-		private async Task NotifyCommunicationRestoredAsync(RouterWanState previousState,
-			CancellationToken cancellationToken)
+		private void ReportCommunicationRestored(RouterWanState previousState)
 		{
 			if (previousState == RouterWanState.CommunicationFailure)
 			{
 				logger.LogInformation("Router {Host} is reachable again.", Options.Router.Host);
-
-				await NotifyAsync(Messages.RouterCommunicationRestored(Options.Router.Host!), MessageType.Info,
-					cancellationToken);
-			}
-		}
-
-		private async Task NotifyAsync(string message, MessageType messageType, CancellationToken cancellationToken)
-		{
-			try
-			{
-				await messageSender.Send(message, messageType, cancellationToken);
-			}
-			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
-			catch (Exception ex)
-			{
-				logger.LogError(ex, "Failed to send router watchdog notification.");
 			}
 		}
 

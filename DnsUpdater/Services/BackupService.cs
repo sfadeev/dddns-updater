@@ -8,21 +8,14 @@ namespace DnsUpdater.Services
 	/// configured fixed interval. Failures simply wait for the next interval and
 	/// each loop iteration runs sequentially, preventing overlap.
 	/// </summary>
-	public sealed class BackupService(ILogger<BackupService> logger, IMessageSender messageSender,
-		IUpdateStorage storage, IOptions<AppOptions> options, TimeProvider timeProvider) : BackgroundService
+	public sealed class BackupService(ILogger<BackupService> logger, IUpdateStorage storage,
+		IOptions<AppOptions> options, TimeProvider timeProvider) : BackgroundService
 	{
 		public async Task BackupOnceAsync(CancellationToken cancellationToken)
 		{
 			try
 			{
-				var result = await storage.Backup(BackupMode.Auto, cancellationToken);
-
-				if (result.Success)
-				{
-					await messageSender.Send(
-						Messages.BackupCreated(result.Data!.Name, result.Data!.Length),
-						MessageType.Info, cancellationToken);
-				}
+				await storage.Backup(BackupMode.Auto, cancellationToken);
 			}
 			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 			{
@@ -31,12 +24,6 @@ namespace DnsUpdater.Services
 			catch (Exception ex)
 			{
 				logger.LogError(ex, "Failed to backup configs.");
-
-				var message = ExceptionUtils.BuildMessage(ex);
-
-				await messageSender.Send(
-					Messages.BackupFailed(message),
-					MessageType.Failure, cancellationToken);
 			}
 		}
 

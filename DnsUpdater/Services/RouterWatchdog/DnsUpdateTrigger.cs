@@ -21,7 +21,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				dnsUpdateService.TriggerImmediateCheck("router WAN IP change");
 
-				logger.LogInformation("Triggered an immediate DNS update after router WAN IP change.");
+				logger.LogDebug("Triggered an immediate DNS update after router WAN IP change.");
 
 				return Task.FromResult(true);
 			}

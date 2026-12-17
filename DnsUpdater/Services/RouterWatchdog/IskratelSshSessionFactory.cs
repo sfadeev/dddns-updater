@@ -66,7 +66,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 		private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
 		private static readonly TimeSpan ChannelCloseTimeout = TimeSpan.FromSeconds(5);
 
-		private readonly RouterHostKeyTrust _hostKeyTrust = new(stateStore);
+		private readonly RouterHostKeyTrust _hostKeyTrust = new(stateStore, logger);
 
 		public async Task<IRouterSshSession> OpenAsync(CancellationToken cancellationToken)
 		{
@@ -153,12 +153,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 					{
 						logger.LogInformation("Persisted configured router SSH host key {Fingerprint}.",
 							observedFingerprint);
-					}
-					else
-					{
-						logger.LogWarning(
-							"Configured router SSH host key could not be persisted to the watchdog state file; " +
-							"trust is still taken from Router.HostKeyFingerprint.");
 					}
 				}
 

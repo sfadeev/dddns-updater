@@ -1,4 +1,5 @@
 using DnsUpdater.Configuration;
+using DnsUpdater.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
@@ -121,6 +122,30 @@ namespace DnsUpdater.Tests.Configuration
 			var configuration = Build();
 
 			Assert.That(configuration["Value"], Is.EqualTo("appsettings-test"));
+		}
+
+		[Test]
+		public void LegacyAppriseSection_DoesNotPreventOptionsBindingOrValidation()
+		{
+			WriteSettings("""{}""", """{}""",
+				"""
+				{
+				  "Apprise": {
+				    "ServiceUrl": "http://apprise.test/notify/",
+				    "NotifyUrls": [ "tgram://bot-token/chat-id/" ]
+				  },
+				  "Settings": { "BaseUrl": "http://localhost:8080/" }
+				}
+				""");
+
+			var configuration = Build();
+			var options = configuration.GetSection(AppOptions.SectionName).Get<AppOptions>();
+			var result = new AppOptionsValidator().Validate(null, options!);
+
+			Assert.That(options, Is.Not.Null);
+			Assert.That(options!.BaseUrl, Is.EqualTo("http://localhost:8080/"));
+			Assert.That(result.Succeeded, Is.True);
+			Assert.That(configuration["Apprise:ServiceUrl"], Is.EqualTo("http://apprise.test/notify/"));
 		}
 
 		[Test]

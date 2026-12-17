@@ -2,6 +2,7 @@ using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
 using DnsUpdater.Services.RouterWatchdog;
+using Microsoft.Extensions.Logging;
 
 namespace DnsUpdater.Tests.Services.RouterWatchdog
 {
@@ -29,9 +30,9 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			};
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options),
 				new TestWatchdogClock());
-			var messages = new RecordingMessageSender();
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var trigger = new RecordingDnsUpdateTrigger();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages, trigger: trigger,
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger, trigger: trigger,
 				monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
@@ -39,7 +40,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(provider.ReconnectCalls, Is.Zero);
 			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.ConnectedNonPublic));
 			Assert.That(trigger.Calls, Is.Zero);
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("not globally reachable"));
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Warning && x.Message.Contains("not globally reachable")), Is.True);
 		}
 
 		[Test]
@@ -68,15 +70,16 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			};
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options),
 				new TestWatchdogClock());
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages,
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger,
 				monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
 			Assert.That(provider.ReconnectCalls, Is.Zero);
 			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.CommunicationFailure));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("Failed to communicate"));
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Warning && x.Message.Contains("Failed to get WAN status from router")), Is.True);
 		}
 
 		[Test]
@@ -134,10 +137,10 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			var clock = new TestWatchdogClock();
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options), clock);
 			var stateStore = new InMemoryRouterWatchdogStateStore();
-			var messages = new RecordingMessageSender();
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var trigger = new RecordingDnsUpdateTrigger();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore, messages,
-				trigger, monitor);
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore,
+				logger: logger, trigger: trigger, monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
@@ -147,7 +150,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(address, Is.EqualTo(Public));
 			Assert.That(trigger.Calls, Is.EqualTo(1));
 			Assert.That((await stateStore.LoadAsync(CancellationToken.None)).FailedReconnectAttempts, Is.Zero);
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("reconnection succeeded"));
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Information && x.Message.Contains("reconnection succeeded")), Is.True);
 		}
 
 		[Test]
@@ -224,9 +228,9 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
 			};
 			var stateStore = new InMemoryRouterWatchdogStateStore();
-			var messages = new RecordingMessageSender();
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: stateStore, messages: messages);
+				stateStore: stateStore, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 			await watchdog.CheckOnceAsync(CancellationToken.None);
@@ -236,8 +240,9 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(provider.ReconnectCalls, Is.EqualTo(2));
 			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(2));
 			Assert.That(state.CooldownUntil, Is.Not.Null);
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("attempt limit reached"));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("cooldown started"));
+			var cooldownWarning = logger.Entries.Single(x =>
+				x.Level == LogLevel.Warning && x.Message.Contains("limit reached"));
+			Assert.That(cooldownWarning.Message, Does.Contain("cooldown until"));
 		}
 
 		[Test]
@@ -278,8 +283,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			};
 			var clock = new TestWatchdogClock();
 			var stateStore = new InMemoryRouterWatchdogStateStore();
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore, messages);
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, clock, stateStore, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
@@ -297,7 +302,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(provider.ReconnectCalls, Is.EqualTo(2));
 			Assert.That(state.FailedReconnectAttempts, Is.EqualTo(1));
 			Assert.That(state.CooldownUntil, Is.GreaterThan(firstCooldown!.Value));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("cooldown completed"));
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Information && x.Message.Contains("cooldown completed")), Is.True);
 		}
 
 		[Test]
@@ -467,21 +473,21 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		}
 
 		[Test]
-		public async Task NonPublicNotification_IsNotRepeatedEveryCycle()
+		public async Task NonPublicWarning_IsNotRepeatedEveryCycle()
 		{
 			var options = RouterWatchdogTestFactory.CreateOptions(x => x.ReconnectEnabled = false);
 			var provider = new FakeRouterProvider
 			{
 				GetWanStatus = _ => Task.FromResult(Connected(NonPublic))
 			};
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages);
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			Assert.That(messages.Messages.Count(x => x.Message.Contains("not globally reachable")),
-				Is.EqualTo(1));
+			Assert.That(logger.Entries.Count(x => x.Level == LogLevel.Warning
+				&& x.Message.Contains("not globally reachable")), Is.EqualTo(1));
 		}
 
 		[Test]
@@ -500,14 +506,16 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 						: Connected(Public));
 				}
 			};
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages);
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("reachable again"));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("public WAN IPv4"));
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Information && x.Message.Contains("reachable again")), Is.True);
+			Assert.That(logger.Entries.Any(x =>
+				x.Level == LogLevel.Information && x.Message.Contains("public WAN IPv4")), Is.True);
 		}
 
 		[Test]
@@ -520,20 +528,19 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 					$"{RouterCommunicationErrors.HostKeyVerificationFailed} for router.test:22. " +
 					"Expected SHA256:expected, received SHA256:actual."))
 			};
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages);
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
 			Assert.That(provider.ReconnectCalls, Is.Zero);
-			Assert.That(messages.Messages.Count(x => x.Message.Contains("host key verification failed")),
-				Is.EqualTo(1));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("not replaced"));
+			Assert.That(logger.Entries.Count(x => x.Level == LogLevel.Error
+				&& x.Message.Contains("untrusted SSH host key")), Is.EqualTo(1));
 		}
 
 		[Test]
-		public async Task Credentials_AreRedactedFromFailureNotifications()
+		public async Task Credentials_AreRedactedFromLogs()
 		{
 			var options = RouterWatchdogTestFactory.CreateOptions(x => x.Router.Password = "super-secret-password");
 			var provider = new FakeRouterProvider
@@ -541,14 +548,33 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				GetWanStatus = _ => Task.FromResult(Result.CreateErrorResult<WanStatus>(
 					"Authentication failed for password super-secret-password"))
 			};
-			var messages = new RecordingMessageSender();
-			var watchdog = RouterWatchdogTestFactory.Create(options, provider, messages: messages);
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
-			Assert.That(messages.Messages, Is.Not.Empty);
-			Assert.That(messages.Messages.Select(x => x.Message), Has.None.Contains("super-secret-password"));
-			Assert.That(messages.Messages.Select(x => x.Message), Has.Some.Contains("***"));
+			Assert.That(logger.Entries, Is.Not.Empty);
+			Assert.That(logger.Entries.Select(x => x.Message), Has.None.Contains("super-secret-password"));
+			Assert.That(logger.Entries.Select(x => x.Message), Has.Some.Contains("***"));
+		}
+
+		[Test]
+		public async Task FailedReconnect_IsLoggedOnceAtErrorByWatchdog()
+		{
+			var options = RouterWatchdogTestFactory.CreateOptions(x => x.ReconnectEnabled = false);
+			var provider = new FakeRouterProvider
+			{
+				Reconnect = _ => Task.FromResult(Result.CreateErrorResult("reconnect rejected"))
+			};
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
+			var watchdog = RouterWatchdogTestFactory.Create(options, provider, logger: logger);
+
+			await watchdog.ReconnectManuallyAsync(CancellationToken.None);
+
+			var errors = logger.Entries.Where(x => x.Level == LogLevel.Error).ToArray();
+			Assert.That(errors, Has.Length.EqualTo(1));
+			Assert.That(errors[0].Message, Does.Contain("Router WAN reconnection failed"));
+			Assert.That(errors[0].Message, Does.Contain("reconnect rejected"));
 		}
 
 		[Test]
@@ -942,8 +968,10 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			};
 			var monitor = new RouterWanStatusProvider(Microsoft.Extensions.Options.Options.Create(options),
 				new TestWatchdogClock());
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true }, monitor: monitor);
+				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true }, logger: logger,
+				monitor: monitor);
 
 			await watchdog.CheckOnceAsync(CancellationToken.None);
 
@@ -951,6 +979,8 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(provider.ReconnectCalls, Is.Zero);
 			Assert.That(monitor.GetSnapshot().State, Is.EqualTo(RouterWanState.Unknown));
 			Assert.That(monitor.TryGetPublicAddress(out _), Is.False);
+			var error = logger.Entries.Single(x => x.Level == LogLevel.Error);
+			Assert.That(error.Exception, Is.InstanceOf<RouterWatchdogStateException>());
 		}
 
 		[Test]
@@ -981,13 +1011,17 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			{
 				GetWanStatus = _ => Task.FromResult(Connected(Public))
 			};
+			var logger = new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			var watchdog = RouterWatchdogTestFactory.Create(options, provider,
-				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true });
+				stateStore: new ThrowingRouterWatchdogStateStore { FailLoad = true }, logger: logger);
 
 			var result = await watchdog.ReconnectManuallyAsync(CancellationToken.None);
 
 			Assert.That(result, Is.EqualTo(ManualReconnectStartResult.Started));
 			Assert.That(provider.ReconnectCalls, Is.Zero);
+			var error = logger.Entries.Single(x => x.Level == LogLevel.Error);
+			Assert.That(error.Exception, Is.InstanceOf<RouterWatchdogStateException>());
+			Assert.That(error.Message, Does.Contain("unavailable watchdog state"));
 		}
 	}
 

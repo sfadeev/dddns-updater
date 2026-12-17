@@ -1,7 +1,6 @@
 using System.Runtime.Versioning;
 using DnsUpdater.Models;
 using DnsUpdater.Services.RouterWatchdog;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace DnsUpdater.Tests.Services.RouterWatchdog
@@ -76,6 +75,24 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		}
 
 		[Test]
+		public async Task ExplicitFingerprint_PersistenceFailure_LogsSingleWarningWithCause()
+		{
+			var logger = new RecordingLogger<RouterHostKeyTrust>();
+			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true }, logger);
+
+			var expectation = await trust.PrepareAsync(Fingerprint, CancellationToken.None);
+			var persisted = await trust.EnsurePersistedAsync(expectation, Fingerprint, CancellationToken.None);
+
+			Assert.That(persisted, Is.False);
+			var warning = logger.Entries.Single();
+			Assert.That(warning.Level, Is.EqualTo(Microsoft.Extensions.Logging.LogLevel.Warning));
+			Assert.That(warning.Message, Does.Contain("could not be persisted"));
+			Assert.That(warning.Exception, Is.InstanceOf<RouterWatchdogStateException>());
+			Assert.That(warning.Exception!.InnerException, Is.InstanceOf<IOException>());
+			Assert.That(warning.Exception.InnerException!.Message, Is.EqualTo("disk full"));
+		}
+
+		[Test]
 		public async Task ExistingPinnedKey_IsNeverReplaced()
 		{
 			var trust = new RouterHostKeyTrust(new ThrowingRouterWatchdogStateStore { FailKnownWrite = true });
@@ -120,14 +137,14 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		private JsonRouterWatchdogStateStore CreateStore()
 		{
-			return new JsonRouterWatchdogStateStore(NullLogger<JsonRouterWatchdogStateStore>.Instance,
+			return new JsonRouterWatchdogStateStore(
 				Path.Combine(_directory, JsonRouterWatchdogStateStore.FileName));
 		}
 
 		[Test]
 		public void StateFile_IsStoredInExistingDataDirectory()
 		{
-			var store = new JsonRouterWatchdogStateStore(NullLogger<JsonRouterWatchdogStateStore>.Instance);
+			var store = new JsonRouterWatchdogStateStore();
 
 			Assert.That(store.StateFilePath, Does.EndWith(Path.Combine("data", "router-watchdog.json")));
 		}
@@ -177,8 +194,12 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			// A directory at the final path makes the atomic file replacement fail.
 			Directory.CreateDirectory(store.StateFilePath);
 
-			await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
+			var exception = await Assert.ThrowsAsync<RouterWatchdogStateException>(() =>
 				store.SavePolicyAsync(1, null, CancellationToken.None));
+
+			Assert.That(exception, Is.Not.Null);
+			Assert.That(exception!.Message, Does.Contain(store.StateFilePath));
+			Assert.That(exception.InnerException, Is.Not.Null);
 		}
 
 		[Test]
@@ -249,8 +270,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Directory.CreateDirectory(parentDirectory);
 
 			var stateFilePath = Path.Combine(parentDirectory, JsonRouterWatchdogStateStore.FileName);
-			var store = new JsonRouterWatchdogStateStore(
-				NullLogger<JsonRouterWatchdogStateStore>.Instance, stateFilePath);
+			var store = new JsonRouterWatchdogStateStore(stateFilePath);
 			var cooldownUntil = DateTimeOffset.Parse("2026-01-01T01:00:00+00:00");
 
 			await store.SavePolicyAsync(4, cooldownUntil, CancellationToken.None);

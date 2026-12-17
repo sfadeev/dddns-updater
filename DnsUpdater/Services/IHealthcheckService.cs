@@ -54,6 +54,8 @@ namespace DnsUpdater.Services
 				return false;
 			}
 
+			var action = string.IsNullOrEmpty(method) ? "success" : method.TrimStart('/');
+
 			try
 			{
 				using (var client = httpClientFactory.CreateClient())
@@ -65,13 +67,19 @@ namespace DnsUpdater.Services
 					var response = await client.PostAsync(uriBuilder.Uri, content, cancellationToken);
 
 					response.EnsureSuccessStatusCode();
+
+					logger.LogDebug("Healthchecks.io ping succeeded ({Action}).", action);
 					
 					return true;
 				}
 			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				throw;
+			}
 			catch (Exception ex)
 			{
-				logger.LogError(ex, "Failed to ping {Method}", method);
+				logger.LogWarning(ex, "Failed to ping Healthchecks.io ({Action}).", action);
 				
 				return false;
 			}

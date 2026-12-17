@@ -2,6 +2,7 @@ using System.Net;
 using DnsUpdater.Models;
 using DnsUpdater.Services;
 using DnsUpdater.Services.RouterWatchdog;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -209,20 +210,34 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		public Task SetKnownHostKeyFingerprintAsync(string fingerprint, CancellationToken cancellationToken)
 		{
 			return FailKnownWrite
-				? Task.FromException(new RouterWatchdogStateException("host key write failed"))
+				? Task.FromException(new RouterWatchdogStateException("host key write failed",
+					new IOException("disk full")))
 				: Task.CompletedTask;
 		}
 	}
 
-	public sealed class RecordingMessageSender : IMessageSender
+	public sealed class RecordingLogger<T> : ILogger<T>
 	{
-		public List<(string Message, MessageType Type)> Messages { get; } = [];
+		public List<(LogLevel Level, string Message, Exception? Exception,
+			IReadOnlyList<KeyValuePair<string, object?>> State)> Entries { get; } = [];
 
-		public Task<bool> Send(string message, MessageType messageType, CancellationToken cancellationToken)
+		public IDisposable? BeginScope<TState>(TState state) where TState : notnull
 		{
-			Messages.Add((message, messageType));
+			return null;
+		}
 
-			return Task.FromResult(true);
+		public bool IsEnabled(LogLevel logLevel)
+		{
+			return true;
+		}
+
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+			Func<TState, Exception?, string> formatter)
+		{
+			var properties = state as IEnumerable<KeyValuePair<string, object?>>
+				?? [];
+
+			Entries.Add((logLevel, formatter(state, exception), exception, properties.ToArray()));
 		}
 	}
 
@@ -272,21 +287,21 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 		public static DnsUpdater.Services.RouterWatchdog.RouterWatchdog Create(RouterWatchdogOptions options,
 			IRouterProvider provider, TestWatchdogClock? clock = null,
-			IRouterWatchdogStateStore? stateStore = null, RecordingMessageSender? messages = null,
+			IRouterWatchdogStateStore? stateStore = null, RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>? logger = null,
 			RecordingDnsUpdateTrigger? trigger = null, RouterWanStatusProvider? monitor = null,
 			RouterWanWriteCoordinator? writeCoordinator = null)
 		{
 			clock ??= new TestWatchdogClock();
 			stateStore ??= new InMemoryRouterWatchdogStateStore();
-			messages ??= new RecordingMessageSender();
+			logger ??= new RecordingLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>();
 			trigger ??= new RecordingDnsUpdateTrigger();
 			monitor ??= new RouterWanStatusProvider(Options.Create(options), clock);
 			writeCoordinator ??= new RouterWanWriteCoordinator(monitor);
 
 			var factory = new FakeRouterProviderFactory(provider);
 
-			return new DnsUpdater.Services.RouterWatchdog.RouterWatchdog(NullLogger<DnsUpdater.Services.RouterWatchdog.RouterWatchdog>.Instance,
-				Options.Create(options), factory, stateStore, monitor, messages, trigger, writeCoordinator, clock);
+			return new DnsUpdater.Services.RouterWatchdog.RouterWatchdog(logger,
+				Options.Create(options), factory, stateStore, monitor, trigger, writeCoordinator, clock);
 		}
 	}
 
@@ -294,13 +309,15 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		public IPAddress Address { get; set; } = IPAddress.Parse("8.8.8.8");
 
+		public Result<IPAddress>? Response { get; set; }
+
 		public int Calls { get; private set; } = calls;
 
 		public Task<Result<IPAddress>> GetCurrentIpAddress(CancellationToken cancellationToken)
 		{
 			Calls++;
 
-			return Task.FromResult(Result.CreateSuccessResult(Address));
+			return Task.FromResult(Response ?? Result.CreateSuccessResult(Address));
 		}
 	}
 
@@ -353,12 +370,14 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 	{
 		public List<(string Domain, IPAddress Address)> Updates { get; } = [];
 
+		public Result Result { get; set; } = Result.CreateSuccessResult();
+
 		public Task<Result> UpdateAsync(DnsProviderSettings settings, string domain, IPAddress ipAddress,
 			CancellationToken cancellationToken)
 		{
 			Updates.Add((domain, ipAddress));
 
-			return Task.FromResult(Result.CreateSuccessResult());
+			return Task.FromResult(Result);
 		}
 	}
 

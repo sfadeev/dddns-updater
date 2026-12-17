@@ -1,7 +1,7 @@
 using DnsUpdater.Models;
 using DnsUpdater.Services;
 using DnsUpdater.Tests.Services.RouterWatchdog;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DnsUpdater.Tests.Services.Scheduling
@@ -19,10 +19,10 @@ namespace DnsUpdater.Tests.Services.Scheduling
 			}
 		}
 
-		private static BackupService CreateService(ScriptedUpdateStorage storage, RecordingMessageSender messages,
-			ManualTimeProvider time, AppOptions? options = null)
+		private static BackupService CreateService(ScriptedUpdateStorage storage,
+			ManualTimeProvider time, RecordingLogger<BackupService>? logger = null, AppOptions? options = null)
 		{
-			return new BackupService(NullLogger<BackupService>.Instance, messages, storage,
+			return new BackupService(logger ?? new RecordingLogger<BackupService>(), storage,
 				Options.Create(options ?? new AppOptions()), time);
 		}
 
@@ -37,8 +37,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 			{
 				BackupHandler = _ => Task.FromResult(Result.CreateSuccessResult(new FileInfo(_temporaryFile)))
 			};
-			var messages = new RecordingMessageSender();
-			var service = CreateService(storage, messages, time);
+			var service = CreateService(storage, time);
 
 			await service.StartAsync(CancellationToken.None);
 
@@ -47,21 +46,18 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			Assert.That(storage.BackupCalls, Is.EqualTo(1));
 			Assert.That(time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(30)));
-			Assert.That(messages.Messages, Has.Count.EqualTo(1));
-			Assert.That(messages.Messages[0].Type, Is.EqualTo(MessageType.Info));
 
 			time.Advance(TimeSpan.FromMinutes(30));
 			await storage.WaitForBackupCallsAsync(2);
 			await time.WaitForActiveTimerAsync();
 
 			Assert.That(time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(30)));
-			Assert.That(messages.Messages, Has.Count.EqualTo(2));
 
 			await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 		}
 
 		[Test]
-		public async Task NoChanges_DoesNotNotify_AndFailureRetriesAtNextRegularInterval()
+		public async Task Failure_IsLoggedAtError_AndRetriesAtNextRegularInterval()
 		{
 			var time = new ManualTimeProvider();
 			var call = 0;
@@ -79,16 +75,17 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					return Task.FromResult(Result.CreateErrorResult<FileInfo>());
 				}
 			};
-			var messages = new RecordingMessageSender();
-			var service = CreateService(storage, messages, time);
+			var logger = new RecordingLogger<BackupService>();
+			var service = CreateService(storage, time, logger);
 
 			await service.StartAsync(CancellationToken.None);
 			await storage.WaitForBackupCallsAsync(1);
 			await time.WaitForActiveTimerAsync();
 
-			Assert.That(messages.Messages, Has.Count.EqualTo(1));
-			Assert.That(messages.Messages[0].Type, Is.EqualTo(MessageType.Failure));
-			Assert.That(messages.Messages[0].Message, Does.Contain("disk full"));
+			var error = logger.Entries.Single(x => x.Level == LogLevel.Error);
+			Assert.That(error.Message, Does.Contain("Failed to backup configs"));
+			Assert.That(error.Exception, Is.InstanceOf<InvalidOperationException>());
+			Assert.That(error.Exception!.Message, Does.Contain("disk full"));
 			Assert.That(time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(30)));
 
 			time.Advance(TimeSpan.FromMinutes(30));
@@ -96,7 +93,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 			await time.WaitForActiveTimerAsync();
 
 			Assert.That(storage.BackupCalls, Is.EqualTo(2));
-			Assert.That(messages.Messages, Has.Count.EqualTo(1));
+			Assert.That(logger.Entries.Count(x => x.Level == LogLevel.Error), Is.EqualTo(1));
 			Assert.That(time.NextDelay, Is.EqualTo(TimeSpan.FromMinutes(30)));
 
 			await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
@@ -120,8 +117,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					return Result.CreateErrorResult<FileInfo>();
 				}
 			};
-			var messages = new RecordingMessageSender();
-			var service = CreateService(storage, messages, time);
+			var service = CreateService(storage, time);
 
 			await service.StartAsync(CancellationToken.None);
 			await storage.WaitForBackupCallsAsync(1);
@@ -152,8 +148,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 		{
 			var time = new ManualTimeProvider();
 			var storage = new ScriptedUpdateStorage();
-			var messages = new RecordingMessageSender();
-			var service = CreateService(storage, messages, time);
+			var service = CreateService(storage, time);
 
 			await service.StartAsync(CancellationToken.None);
 			await storage.WaitForBackupCallsAsync(1);
@@ -170,7 +165,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					return Result.CreateErrorResult<FileInfo>();
 				}
 			};
-			var runningService = CreateService(runningStorage, new RecordingMessageSender(), new ManualTimeProvider());
+			var runningService = CreateService(runningStorage, new ManualTimeProvider());
 
 			await runningService.StartAsync(CancellationToken.None);
 			await runningStorage.WaitForBackupCallsAsync(1);

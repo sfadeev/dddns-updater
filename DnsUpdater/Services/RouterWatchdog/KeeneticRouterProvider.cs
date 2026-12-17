@@ -423,8 +423,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 				? "The WAN interface was disabled and could not be re-enabled."
 				: "The WAN interface may have been left disabled.";
 
-			logger.LogError("The WAN reconnection failed: {Reason} {Detail}", Sanitize(reason), detail);
-
 			return Result.CreateErrorResult(
 				$"{RouterCommunicationErrors.ReconnectOutcomeUncertain}. {Sanitize(reason)} {detail} " +
 				Sanitize(recoveryResult.Success

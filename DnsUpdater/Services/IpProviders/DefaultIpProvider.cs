@@ -67,7 +67,7 @@ namespace DnsUpdater.Services.IpProviders
 				logger.LogWarning("Only one IP provider returned an address, consensus is not possible.");
 			}
 
-			logger.LogInformation(
+			logger.LogDebug(
 				"Current IP address {Ip} from provider(s) {Providers} ({Votes}/{Total} providers agreed).",
 				winner.Address, string.Join(", ", winner.Providers), winner.Count, successful.Length);
 
@@ -103,7 +103,7 @@ namespace DnsUpdater.Services.IpProviders
 			}
 			catch (Exception ex)
 			{
-				logger.LogError(ex, "Failed to get current ip address from {Provider} provider.", key);
+				logger.LogWarning(ex, "Failed to get current ip address from {Provider} provider.", key);
 
 				return (key, null, ex.Message);
 			}

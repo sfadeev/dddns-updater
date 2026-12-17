@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace DnsUpdater.Services.RouterWatchdog
 {
 	public sealed record RouterHostKeyExpectation(string? ConfiguredFingerprint, string? StoredFingerprint)
@@ -10,8 +12,10 @@ namespace DnsUpdater.Services.RouterWatchdog
 	/// trust must be persisted before it can be used; explicit configuration is
 	/// already durable and is persisted on a best-effort basis.
 	/// </summary>
-	public sealed class RouterHostKeyTrust(IRouterWatchdogStateStore stateStore)
+	public sealed class RouterHostKeyTrust(IRouterWatchdogStateStore stateStore, ILogger? logger = null)
 	{
+		private readonly ILogger _logger = logger ?? NullLogger.Instance;
+
 		public async Task<RouterHostKeyExpectation> PrepareAsync(string? configuredFingerprint,
 			CancellationToken cancellationToken)
 		{
@@ -44,12 +48,16 @@ namespace DnsUpdater.Services.RouterWatchdog
 
 				return true;
 			}
-			catch (RouterWatchdogStateException)
+			catch (RouterWatchdogStateException ex)
 			{
 				if (expectation.ConfiguredFingerprint == null)
 				{
 					throw;
 				}
+
+				_logger.LogWarning(ex,
+					"Configured router SSH host key could not be persisted to the watchdog state file; " +
+					"trust is still taken from Router.HostKeyFingerprint.");
 
 				return false;
 			}

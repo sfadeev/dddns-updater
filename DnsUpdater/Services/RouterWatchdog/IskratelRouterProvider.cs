@@ -31,7 +31,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (Exception ex)
 			{
-				return Result.CreateErrorResult<WanStatus>(Sanitize(ex.Message));
+				return Result.CreateErrorResult<WanStatus>(Sanitize(ExceptionUtils.BuildMessage(ex)));
 			}
 
 			await using (session)
@@ -141,7 +141,7 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (Exception ex)
 			{
-				return Result.CreateErrorResult(Sanitize(ex.Message));
+				return Result.CreateErrorResult(Sanitize(ExceptionUtils.BuildMessage(ex)));
 			}
 
 			await using (session)
@@ -162,11 +162,8 @@ namespace DnsUpdater.Services.RouterWatchdog
 						break;
 
 					case RouterCommandOutcome.Failed:
-						logger.LogWarning(
-							"Router reboot command failed before an ambiguous disconnect: {Error}",
-							Sanitize(result.Error));
-
-						return Result.CreateErrorResult(Sanitize(result.Error));
+						return Result.CreateErrorResult(
+							$"Router reboot command failed before an ambiguous disconnect: {Sanitize(result.Error)}");
 				}
 
 				return Result.CreateSuccessResult();

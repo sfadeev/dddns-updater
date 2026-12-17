@@ -35,7 +35,6 @@ namespace DnsUpdater
 
 				builder
 					.Configure<AppOptions>()
-					.Configure<AppriseOptions>()
 					.Configure<HealthcheckIoOptions>()
 					.Configure<RouterWatchdogOptions>();
 
@@ -62,12 +61,9 @@ namespace DnsUpdater
 						.ReadFrom.Services(services));
 
 				builder.Services
-					.AddHttpClient("Apprise", client => client.Timeout = TimeSpan.FromSeconds(5));
-
-				builder.Services
 					.AddHttpClient()
 					.AddServiceKeyProvider()
-					.AddHostedService<BackgroundMessenger>()
+					.AddHostedService<HealthcheckLifecycleService>()
 					.AddSingleton(TimeProvider.System)
 					.AddSingleton<IWatchdogClock, SystemWatchdogClock>()
 					.AddSingleton<IRouterWatchdogStateStore, JsonRouterWatchdogStateStore>()
@@ -86,7 +82,6 @@ namespace DnsUpdater
 					.AddSingleton<IIpResolver, DnsClientIpResolver>()
 					.AddSingleton<IIpProvider, DefaultIpProvider>()
 					.AddSingleton<IUpdateStorage, JsonUpdateStorage>()
-					.AddSingleton<IMessageSender, AppriseMessageSender>()
 					.AddSingleton<IHealthcheckService, HealthcheckIoService>()
 					.AddSingleton<BackupService>()
 					.AddHostedService(services => services.GetRequiredService<BackupService>())

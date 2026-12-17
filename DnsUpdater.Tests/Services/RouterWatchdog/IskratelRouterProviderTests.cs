@@ -20,8 +20,15 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			public Func<string, CancellationToken, Task<RouterCommandResult>>? Handler { get; set; }
 
+			public Exception? OpenException { get; set; }
+
 			public Task<IRouterSshSession> OpenAsync(CancellationToken cancellationToken)
 			{
+				if (OpenException != null)
+				{
+					return Task.FromException<IRouterSshSession>(OpenException);
+				}
+
 				return Task.FromResult<IRouterSshSession>(new FakeSshSession(this));
 			}
 
@@ -271,6 +278,25 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			cancellationTokenSource.Cancel();
 
 			Assert.That(async () => await task, Throws.InstanceOf<OperationCanceledException>());
+		}
+
+		[Test]
+		public async Task OpenFailure_PreservesInnerDiagnosticCauseAndRedactsPassword()
+		{
+			var (provider, sessions) = CreateProvider();
+			sessions.OpenException = new RouterWatchdogStateException(
+				"Failed to read router watchdog state from /app/data/router-watchdog.json.",
+				new IOException("permission denied for secret"));
+
+			var status = await provider.GetWanStatusAsync(CancellationToken.None);
+			var reconnect = await provider.ReconnectWanAsync(CancellationToken.None);
+
+			foreach (var error in new[] { status.Error, reconnect.Error })
+			{
+				Assert.That(error, Does.Contain("Failed to read router watchdog state"));
+				Assert.That(error, Does.Contain("permission denied for ***"));
+				Assert.That(error, Does.Not.Contain("secret"));
+			}
 		}
 
 		[Test]

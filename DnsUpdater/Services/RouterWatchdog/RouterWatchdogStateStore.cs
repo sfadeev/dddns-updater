@@ -47,7 +47,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 		public const string FileName = "router-watchdog.json";
 
 		private readonly AsyncLock _lock = new();
-		private readonly ILogger<JsonRouterWatchdogStateStore> _logger;
 		private readonly string _stateFilePath;
 
 		private readonly JsonSerializerOptions _jsonOptions = new()
@@ -57,14 +56,13 @@ namespace DnsUpdater.Services.RouterWatchdog
 			DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault
 		};
 
-		public JsonRouterWatchdogStateStore(ILogger<JsonRouterWatchdogStateStore> logger)
-			: this(logger, GetDefaultStateFilePath())
+		public JsonRouterWatchdogStateStore()
+			: this(GetDefaultStateFilePath())
 		{
 		}
 
-		public JsonRouterWatchdogStateStore(ILogger<JsonRouterWatchdogStateStore> logger, string stateFilePath)
+		public JsonRouterWatchdogStateStore(string stateFilePath)
 		{
-			_logger = logger;
 			_stateFilePath = Path.GetFullPath(stateFilePath);
 		}
 
@@ -185,8 +183,6 @@ namespace DnsUpdater.Services.RouterWatchdog
 			}
 			catch (Exception ex)
 			{
-				_logger.LogError(ex, "Failed to write router watchdog state to {Path}.", StateFilePath);
-
 				throw new RouterWatchdogStateException(
 					$"Failed to persist router watchdog state to {StateFilePath}.", ex);
 			}

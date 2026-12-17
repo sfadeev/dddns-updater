@@ -24,8 +24,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			public FakeUpdateStorage Storage { get; } = new();
 
-			public RecordingMessageSender Messages { get; } = new();
-
 			public RouterWanStatusProvider Monitor { get; }
 
 			public RouterWanWriteCoordinator WriteCoordinator { get; }
@@ -59,7 +57,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				var keyedProvider = new KeyedServiceProvider<IDnsProvider>(serviceProvider);
 
 				Job = new DnsUpdateProcessor(NullLogger<DnsUpdateProcessor>.Instance, configuration, resolver ?? new FakeIpResolver(),
-					IpProvider, keyedProvider, new FakeHealthcheckService(), Messages, Storage, Monitor,
+					IpProvider, keyedProvider, new FakeHealthcheckService(), Storage, Monitor,
 					WriteCoordinator);
 			}
 

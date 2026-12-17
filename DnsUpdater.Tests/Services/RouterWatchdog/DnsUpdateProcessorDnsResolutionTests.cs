@@ -15,31 +15,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 		private static readonly IPAddress Current = IPAddress.Parse("8.8.8.8");
 		private static readonly IPAddress Other = IPAddress.Parse("1.2.3.4");
 
-		private sealed class RecordingLogger<T> : ILogger<T>
-		{
-			public List<(LogLevel Level, string Message, Exception? Exception,
-				IReadOnlyList<KeyValuePair<string, object?>> State)> Entries { get; } = [];
-
-			public IDisposable? BeginScope<TState>(TState state) where TState : notnull
-			{
-				return null;
-			}
-
-			public bool IsEnabled(LogLevel logLevel)
-			{
-				return true;
-			}
-
-			public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-				Func<TState, Exception?, string> formatter)
-			{
-				var properties = state as IEnumerable<KeyValuePair<string, object?>>
-					?? [];
-
-				Entries.Add((logLevel, formatter(state, exception), exception, properties.ToArray()));
-			}
-		}
-
 		private sealed class Harness
 		{
 			public TestWatchdogClock Clock { get; } = new();
@@ -53,8 +28,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			public FakeUpdateStorage Storage { get; } = new();
 
 			public FakeHealthcheckService Healthcheck { get; } = new();
-
-			public RecordingMessageSender Messages { get; } = new();
 
 			public RecordingLogger<DnsUpdateProcessor> Logger { get; } = new();
 
@@ -86,7 +59,7 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 				var keyedProvider = new KeyedServiceProvider<IDnsProvider>(serviceProvider);
 
 				Job = new DnsUpdateProcessor(Logger, configuration, Resolver, IpProvider, keyedProvider,
-					Healthcheck, Messages, Storage, monitor, writeCoordinator);
+					Healthcheck, Storage, monitor, writeCoordinator);
 			}
 		}
 
@@ -109,7 +82,10 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			Assert.That(harness.DnsProvider.Updates, Is.Empty);
 			Assert.That(harness.Storage.Records, Is.Empty);
-			Assert.That(harness.Messages.Messages, Is.Empty);
+
+			var entry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("already contain current IP", StringComparison.Ordinal));
+			Assert.That(entry.Level, Is.EqualTo(LogLevel.Debug));
 		}
 
 		[Test]
@@ -125,6 +101,14 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(harness.DnsProvider.Updates[0].Address, Is.EqualTo(Current));
 			Assert.That(harness.Storage.Records, Has.Count.EqualTo(1));
 			Assert.That(harness.Storage.Records[0].Success, Is.True);
+
+			var checkingEntry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("do not contain current IP", StringComparison.Ordinal));
+			Assert.That(checkingEntry.Level, Is.EqualTo(LogLevel.Debug));
+
+			var updatedEntry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("DNS record for example.test updated", StringComparison.Ordinal));
+			Assert.That(updatedEntry.Level, Is.EqualTo(LogLevel.Information));
 		}
 
 		[Test]
@@ -143,6 +127,10 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			Assert.That(harness.DnsProvider.Updates, Has.Count.EqualTo(1));
 			Assert.That(harness.DnsProvider.Updates[0].Address, Is.EqualTo(Current));
+
+			var entry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("resolvers disagree", StringComparison.Ordinal));
+			Assert.That(entry.Level, Is.EqualTo(LogLevel.Debug));
 		}
 
 		[Test]
@@ -161,6 +149,52 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 
 			Assert.That(harness.DnsProvider.Updates, Has.Count.EqualTo(1));
 			Assert.That(harness.DnsProvider.Updates[0].Address, Is.EqualTo(Current));
+
+			var entry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("No A records were returned", StringComparison.Ordinal));
+			Assert.That(entry.Level, Is.EqualTo(LogLevel.Debug));
+		}
+
+		[Test]
+		public async Task UpToDateProviderResult_LogsAtDebug()
+		{
+			var harness = new Harness();
+			harness.Resolver.Result = Agreed(Other);
+			harness.DnsProvider.Result = Result.CreateUpToDateResult("already up to date");
+
+			await harness.Job.ExecuteAsync(CancellationToken.None);
+
+			var entry = harness.Logger.Entries.Single(x =>
+				x.Message.Contains("already contains", StringComparison.Ordinal)
+				&& x.Message.Contains("no change", StringComparison.Ordinal));
+			Assert.That(entry.Level, Is.EqualTo(LogLevel.Debug));
+			Assert.That(harness.Logger.Entries.Any(x =>
+				x.Level == LogLevel.Information
+				&& x.Message.Contains("updated", StringComparison.Ordinal)), Is.False);
+		}
+
+		[Test]
+		public async Task CurrentIpProviderFailure_LogsAtError()
+		{
+			var harness = new Harness();
+			harness.IpProvider.Response = Result.CreateErrorResult<IPAddress>("providers unavailable");
+
+			await harness.Job.ExecuteAsync(CancellationToken.None);
+
+			var entry = harness.Logger.Entries.Single(x => x.Level == LogLevel.Error);
+			Assert.That(entry.Message, Does.Contain("Failed to get current IP address"));
+		}
+
+		[Test]
+		public async Task NonPublicCurrentIp_LogsWarning()
+		{
+			var harness = new Harness();
+			harness.IpProvider.Address = IPAddress.Parse("192.168.1.10");
+
+			await harness.Job.ExecuteAsync(CancellationToken.None);
+
+			var entry = harness.Logger.Entries.Single(x => x.Level == LogLevel.Warning);
+			Assert.That(entry.Message, Does.Contain("not globally reachable"));
 		}
 
 		[Test]
@@ -189,11 +223,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(harness.Healthcheck.Logs, Has.Count.EqualTo(1));
 			Assert.That(harness.Healthcheck.Logs[0], Does.Not.Contain(firstSecret));
 			Assert.That(harness.Healthcheck.Logs[0], Does.Not.Contain(secondSecret));
-
-			Assert.That(harness.Messages.Messages, Has.Count.EqualTo(1));
-			Assert.That(harness.Messages.Messages[0].Type, Is.EqualTo(MessageType.Failure));
-			Assert.That(harness.Messages.Messages[0].Message, Does.Not.Contain(firstSecret));
-			Assert.That(harness.Messages.Messages[0].Message, Does.Not.Contain(secondSecret));
 
 			var errorEntry = harness.Logger.Entries.Single(x => x.Level == LogLevel.Error);
 			var answersProperty = errorEntry.State
@@ -227,15 +256,13 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(harness.DnsProvider.Updates, Is.Empty);
 			Assert.That(harness.Storage.StoreCalls, Is.EqualTo(1));
 			Assert.That(harness.Healthcheck.Logs, Is.Empty);
-			Assert.That(harness.Messages.Messages, Has.Count.EqualTo(1));
-			Assert.That(harness.Messages.Messages[0].Type, Is.EqualTo(MessageType.Failure));
-			Assert.That(harness.Messages.Messages[0].Message, Does.Contain("failed to process"));
-			Assert.That(harness.Messages.Messages[0].Message, Does.Not.Contain(storageSecret));
 
 			var errorEntries = harness.Logger.Entries.Where(x => x.Level == LogLevel.Error).ToArray();
 
 			Assert.That(errorEntries, Has.Length.EqualTo(2));
 			Assert.That(errorEntries[0].Message, Does.Contain("all resolvers returned an error"));
+			Assert.That(errorEntries[1].Message, Does.Contain("Failed to process provider"));
+			Assert.That(errorEntries[1].Message, Does.Not.Contain(storageSecret));
 			Assert.That(errorEntries[1].Exception, Is.SameAs(storageException));
 		}
 
@@ -255,8 +282,6 @@ namespace DnsUpdater.Tests.Services.RouterWatchdog
 			Assert.That(harness.Storage.Details[0].Message, Does.Not.Contain(secret));
 			Assert.That(harness.Healthcheck.Logs, Has.Count.EqualTo(1));
 			Assert.That(harness.Healthcheck.Logs[0], Does.Not.Contain(secret));
-			Assert.That(harness.Messages.Messages, Has.Count.EqualTo(1));
-			Assert.That(harness.Messages.Messages[0].Message, Does.Not.Contain(secret));
 
 			var errorEntry = harness.Logger.Entries.Single(x => x.Level == LogLevel.Error);
 			Assert.That(errorEntry.Exception, Is.InstanceOf<ApplicationException>());

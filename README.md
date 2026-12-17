@@ -15,10 +15,9 @@ Inspired by [qdm12/ddns-updater](https://github.com/qdm12/ddns-updater)
 4. Store IP updates history in `.json` file
 5. Simple web UI to view updates history
 6. Backup configuration and updates history files
-7. **Optional** Send notifications with [Apprise](https://github.com/caronc/apprise)
-8. **Optional** Healthcheck with [Healthchecks.io](https://healthchecks.io/)
-9. **Optional** Integration with logging systems e.g. [Seq](https://datalust.co/seq)
-10. **Optional** Router watchdog for WAN monitoring and CGNAT recovery (Iskratel RT-GM-3, Keenetic)
+7. **Optional** Healthcheck with [Healthchecks.io](https://healthchecks.io/)
+8. **Optional** Integration with logging systems e.g. [Seq](https://datalust.co/seq)
+9. **Optional** Router watchdog for WAN monitoring and CGNAT recovery (Iskratel RT-GM-3, Keenetic)
 
 ## Setup
 
@@ -355,30 +354,6 @@ Links
 2. Rucenter app registration - https://www.nic.ru/manager/oauth.cgi
 3. Dynamic DNS API - https://www.nic.ru/help/dinamicheskij-dns-dlya-razrabotchikov_4391.html
 
-### Notifications
-
-Service notifies about events (successful DNS updates or errors during updates) using [Apprise](https://github.com/caronc/apprise)
-
-Example configuration to notify to [Telegram bot](https://github.com/caronc/apprise/wiki/Notify_telegram):
-
-```json
-{
-  "Apprise": {
-    "ServiceUrl": "http://192.168.1.101:8008/notify/",
-    "NotifyUrls": [
-      "tgram://{bot_token}/{chat_id}/"
-    ]
-  }
-}
-```
-
-| Option     | Description                                       |
-|------------|---------------------------------------------------|
-| `ServiceUrl` | URL of deployed Apprise service                   |
-| `NotifyUrls` | Collection of notification URLs in Apprise format |
-
-Apprise support 100+ services to notify, for full list see [Apprise Wiki](https://github.com/caronc/apprise/wiki)
-
 ### Healthcheck
 
 Example configuration to send healthcheck pings with [Healthchecks.io](https://healthchecks.io/)
@@ -398,7 +373,7 @@ Example configuration to send healthcheck pings with [Healthchecks.io](https://h
 
 ### Logging
 
-Service use [Serilog](https://serilog.net/) for logging.
+Service use [Serilog](https://serilog.net/) for logging. Significant events are written to the log; notifications can be configured on the logging system side, for example in Seq.
 
 Default logging configuration can be extended in `data/settings.json`, e.g. to integrate with logging services.
 

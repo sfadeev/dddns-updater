@@ -23,8 +23,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 			}
 		}
 
-		private static DnsUpdateProcessor CreateProcessor(ScriptedDnsProvider provider, FakeUpdateStorage storage,
-			RecordingMessageSender messages)
+		private static DnsUpdateProcessor CreateProcessor(ScriptedDnsProvider provider, FakeUpdateStorage storage)
 		{
 			var services = new ServiceCollection();
 
@@ -37,7 +36,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 
 			return new DnsUpdateProcessor(NullLogger<DnsUpdateProcessor>.Instance,
 				new ConfigurationBuilder().Build(), new FakeIpResolver(), new FakeIpProvider(), keyedProvider,
-				new FakeHealthcheckService(), messages, storage, monitor, new RouterWanWriteCoordinator(monitor));
+				new FakeHealthcheckService(), storage, monitor, new RouterWanWriteCoordinator(monitor));
 		}
 
 		[Test]
@@ -50,8 +49,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					: Task.FromResult(Result.CreateSuccessResult())
 			};
 			var storage = new FakeUpdateStorage();
-			var messages = new RecordingMessageSender();
-			var processor = CreateProcessor(provider, storage, messages);
+			var processor = CreateProcessor(provider, storage);
 			var settings = new DnsProviderSettings
 			{
 				Provider = "fake",
@@ -82,7 +80,6 @@ namespace DnsUpdater.Tests.Services.Scheduling
 				? DnsAddressConsensus.Select([new DnsResolverAnswer("fake", [Current], null)])
 				: DnsAddressConsensus.Select([new DnsResolverAnswer("fake", [], null)])));
 			var storage = new FakeUpdateStorage();
-			var messages = new RecordingMessageSender();
 			var services = new ServiceCollection();
 
 			services.AddKeyedSingleton<IDnsProvider>("fake", provider);
@@ -94,7 +91,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 				new TestWatchdogClock());
 			var processor = new DnsUpdateProcessor(NullLogger<DnsUpdateProcessor>.Instance,
 				new ConfigurationBuilder().Build(), resolver, new FakeIpProvider(), keyedProvider,
-				new FakeHealthcheckService(), messages, storage, monitor, new RouterWanWriteCoordinator(monitor));
+				new FakeHealthcheckService(), storage, monitor, new RouterWanWriteCoordinator(monitor));
 			var settings = new DnsProviderSettings
 			{
 				Provider = "fake",
@@ -120,8 +117,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					Result.CreateErrorResult("provider unavailable", retryAfter))
 			};
 			var storage = new FakeUpdateStorage();
-			var messages = new RecordingMessageSender();
-			var processor = CreateProcessor(provider, storage, messages);
+			var processor = CreateProcessor(provider, storage);
 			var settings = new DnsProviderSettings
 			{
 				Provider = "fake",
@@ -148,8 +144,7 @@ namespace DnsUpdater.Tests.Services.Scheduling
 					new DnsProviderRequestException("rate limited", retryAfter))
 			};
 			var storage = new FakeUpdateStorage();
-			var messages = new RecordingMessageSender();
-			var processor = CreateProcessor(provider, storage, messages);
+			var processor = CreateProcessor(provider, storage);
 			var settings = new DnsProviderSettings
 			{
 				Provider = "fake",

@@ -16,7 +16,7 @@ namespace DnsUpdater.Services
 	/// </summary>
 	public class DnsUpdateProcessor(ILogger<DnsUpdateProcessor> logger, IConfiguration configuration,
 		IIpResolver ipResolver, IIpProvider ipProvider, KeyedServiceProvider<IDnsProvider> keyedDnsServiceProvider,
-		IHealthcheckService healthcheckService, IMessageSender messageSender, IUpdateStorage storage,
+		IHealthcheckService healthcheckService, IUpdateStorage storage,
 		IRouterWanStatusProvider routerWanStatusProvider, RouterWanWriteCoordinator dnsWriteCoordinator)
 	{
 		public async Task ExecuteAsync(CancellationToken cancellationToken)
@@ -46,14 +46,14 @@ namespace DnsUpdater.Services
 
 				if (routerWanStatusProvider.IsStale(snapshot))
 				{
-					logger.LogInformation("DNS update suspended because the router WAN status is stale.");
+					logger.LogDebug("DNS update suspended because the router WAN status is stale.");
 
 					return new CurrentIpResult(false, null);
 				}
 
 				if (snapshot.IsPublic == false || snapshot.Address == null)
 				{
-					logger.LogInformation(
+					logger.LogDebug(
 						"DNS update suspended because the router WAN IPv4 address is not a confirmed public address " +
 						"(state: {State}, detail: {Detail}).",
 						snapshot.State, snapshot.Detail);
@@ -71,8 +71,7 @@ namespace DnsUpdater.Services
 
 			if (currentIpAddressResult.Success == false)
 			{
-				await messageSender.Send(Messages.CurrentIpError(currentIpAddressResult.Error), MessageType.Failure,
-					cancellationToken);
+				logger.LogError("Failed to get current IP address: {Error}", currentIpAddressResult.Error);
 
 				return new CurrentIpResult(false, null);
 			}
@@ -81,8 +80,7 @@ namespace DnsUpdater.Services
 
 			if (currentIpAddress.IsNotGloballyReachableV4())
 			{
-				await messageSender.Send(Messages.PrivateIpWarning(currentIpAddress), MessageType.Warning,
-					cancellationToken);
+				logger.LogWarning("Current IP {Ip} is not globally reachable; skipping DNS update.", currentIpAddress);
 
 				return new CurrentIpResult(false, null);
 			}
@@ -125,7 +123,7 @@ namespace DnsUpdater.Services
 						switch (resolution.Status)
 						{
 							case DnsResolutionStatus.Agreed:
-								logger.LogInformation(
+								logger.LogDebug(
 									"DNS answers for {Domain} do not contain current IP {CurrentIp}; checking {Provider} API. Status: {Status}. Consensus: {@Consensus}. {@Answers}",
 									domain, currentIpAddress, settings.Provider, resolution.Status,
 									resolution.Addresses.Select(address => address.ToString()).ToArray(),
@@ -133,13 +131,13 @@ namespace DnsUpdater.Services
 								break;
 
 							case DnsResolutionStatus.Disagreement:
-								logger.LogInformation(
+								logger.LogDebug(
 									"DNS resolvers disagree for {Domain}; checking {Provider} API. Status: {Status}. {@Answers}",
 									domain, settings.Provider, resolution.Status, ToLogAnswers(resolution));
 								break;
 
 							case DnsResolutionStatus.NoAddresses:
-								logger.LogInformation(
+								logger.LogDebug(
 									"No A records were returned for {Domain}; checking {Provider} API. Status: {Status}. {@Answers}",
 									domain, settings.Provider, resolution.Status, ToLogAnswers(resolution));
 								break;
@@ -169,7 +167,7 @@ namespace DnsUpdater.Services
 
 							if (write.Executed == false)
 							{
-								logger.LogInformation(
+								logger.LogDebug(
 									"DNS write for {domain} was skipped because the router WAN state changed or became stale.",
 									domain);
 
@@ -195,8 +193,6 @@ namespace DnsUpdater.Services
 									await storage.Store(domain, currentIpAddress, settings.Provider, true, null, cancellationToken);
 									
 									await healthcheckService.Success(cancellationToken);
-									
-									await messageSender.Send(Messages.SuccessUpdated(settings.Provider, domain, currentIpAddress), MessageType.Success, cancellationToken);
 									break;
 
 								case ResultStatus.UpToDate:
@@ -205,7 +201,7 @@ namespace DnsUpdater.Services
 									// Provider API already has the current address while the
 									// resolver still returns an older one (DNS propagation or an
 									// inconsistent authoritative server). Nothing to change.
-									logger.LogInformation(
+									logger.LogDebug(
 										"DNS record for {Domain} already contains {Ip}; no change.",
 										domain, currentIpAddress);
 									break;
@@ -216,11 +212,11 @@ namespace DnsUpdater.Services
 										"DNS record for {Domain} was not updated: {Error}",
 										domain, result.Error);
 									
-									var message = Messages.WarningNotUpdated(settings.Provider, domain, result.Error);
+									var message =
+										$"**{settings.Provider}** — domain {domain} DNS record A not updated \n" +
+										$">{result.Error}";
 
 									await healthcheckService.Log(message, cancellationToken);
-
-									await messageSender.Send(message, MessageType.Warning, cancellationToken);
 									break;
 							}
 						}
@@ -263,10 +259,6 @@ namespace DnsUpdater.Services
 
 				logger.LogError(ex, "Failed to process provider {provider} for domain(s) {domains}\"", settings.Provider, settings.Domains);
 
-				await messageSender.Send(
-					Messages.FailedProcess(settings.Provider, "Unexpected internal error while processing the provider."),
-					MessageType.Failure, cancellationToken);
-
 				return new ProviderUpdateOutcome(false, retryAfter, Math.Max(failedDomains, totalDomains),
 					totalDomains);
 			}
@@ -295,11 +287,11 @@ namespace DnsUpdater.Services
 		{
 			await storage.Store(domain, currentIpAddress, settings.Provider, false, error, cancellationToken);
 
-			var message = Messages.FailedUpdateDomain(settings.Provider, domain, error);
+			var message =
+				$"**{settings.Provider}** — failed to process domain {domain} \n" +
+				$">{error}";
 
 			await healthcheckService.Log(message, cancellationToken);
-
-			await messageSender.Send(message, MessageType.Failure, cancellationToken);
 		}
 		
 		public DnsProviderSettings[] ReadDnsSettings()
