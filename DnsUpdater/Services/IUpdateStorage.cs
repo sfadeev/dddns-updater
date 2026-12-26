@@ -203,7 +203,8 @@ namespace DnsUpdater.Services
 				.Select(x => new FileInfo(x))
 				.Where(x => x.Exists)
 				.Select(x => x.LastWriteTime)
-				.LastOrDefault();
+				.DefaultIfEmpty(DateTime.MinValue)
+				.Max();
 			
 			var lastBackup = EnumerateBackupFiles()
 				.Select(x => x.LastWriteTime)
